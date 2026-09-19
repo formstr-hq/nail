@@ -13,11 +13,14 @@ import {
 import { deliverWraps } from './deliver'
 import { BRIDGE_DOMAIN } from '@/app/lib/nostr/constants'
 import { probeNip05 } from '@/app/lib/nostr/nip05'
-import { buildRfc2822 } from './rfc2822'
+import { buildRfc2822, buildMimeBody } from './rfc2822'
+import { prepareAttachments, type ComposeAttachment } from './composeAttachments'
 import { resolveRecipients, type ResolveContext } from './resolve'
 import type { MailAddress } from '@/app/types/mail'
 import type { PgpSettings } from '@/app/lib/pgp/keyring'
 import { keyForAddress } from '@/app/lib/pgp/keyring'
+
+export type { ComposeAttachment }
 
 /**
  * Does the signing key actually own the address it wants to send as?
@@ -107,6 +110,9 @@ export interface SendMailParams {
   encrypt?: boolean
   /** Session passphrase for the From alias's key, when it is passphrase-locked. */
   pgpPassphrase?: string
+  /** Files picked in the composer, already read into memory. Small ones are
+   *  inlined; large ones go to Blossom — see `composeAttachments.ts`. */
+  attachments?: ComposeAttachment[]
 }
 
 /**
@@ -187,6 +193,17 @@ export async function buildWraps(
   // already in To) should not be emitted at all.
   const fullCc = ccHeaders.length ? ccHeaders : undefined
 
+  // Classifies each attachment as inline vs Blossom-hosted, uploads the
+  // hosted ones, and (only if there are legacy recipients) builds the
+  // attachments.txt share-link fallback for them — see composeAttachments.ts.
+  const prepared = await prepareAttachments(
+    params.attachments,
+    params.body,
+    params.bodyHtml,
+    senderPubkey,
+    legacy.length > 0,
+  )
+
   const rfc2822 = buildRfc2822({
     from,
     to: fullTo,
@@ -196,6 +213,7 @@ export async function buildWraps(
     bodyHtml: params.bodyHtml,
     inReplyTo: params.inReplyTo,
     references: params.references,
+    attachments: prepared.inline,
   })
 
   // §4 "Content is a byte string": the rumor carries the message as one code
@@ -207,7 +225,12 @@ export async function buildWraps(
   const wraps: Event[] = []
   const targets: string[] = []
 
-  const add = async (recipientPubkey: string, deliverTo?: string[], rfcOverride?: string) => {
+  const add = async (
+    recipientPubkey: string,
+    deliverTo?: string[],
+    rfcOverride?: string,
+    imetaTags?: string[][],
+  ) => {
     // One ephemeral key per wrap, generated first and shared between the rumor
     // (WRAP_KEY_TAG — what makes the recipient's "delete forever" real) and the
     // wrap signature. Splitting them hands the recipient a useless key.
@@ -218,6 +241,7 @@ export async function buildWraps(
       rfc2822: rfcOverride ?? content,
       deliverTo,
       wrapSecret: ephemeralSk,
+      imetaTags,
     })
     wraps.push(await sealAndWrap(rumor, recipientPubkey, signer, { ephemeralSk }))
     targets.push(recipientPubkey)
@@ -258,15 +282,32 @@ export async function buildWraps(
     }
     try {
       const { encryptBody } = await import('@/app/lib/pgp/compose')
+      // Full RFC 3156 semantics when this send carries inline attachments:
+      // the PGP payload is the entire MIME body — text, html, and the inline
+      // files — so a "private" attachment's bytes never ride in cleartext
+      // next to the armor. buildMimeBody's output starts with `Content-Type`,
+      // which is what usePgpMessage.ts's unwrapMimeEnvelope checks for to
+      // re-parse a decrypted body. The legacy `attachments.txt` share-link
+      // list is deliberately NOT here: it is meaningless to a Nostr-native
+      // reader whose client already decrypts the real `imeta` file, and
+      // including it would list every hosted file twice. It rides the separate
+      // legacy-bound encrypted document below. With no attachments we keep
+      // ADR-006's plain-body shape: the HTML part is deliberately omitted (it
+      // would carry the plaintext the PGP layer exists to protect) and
+      // decrypting yields the body directly.
       const armored = await encryptBody({
-        body: params.body,
+        body: prepared.inline.length
+          ? buildMimeBody({
+              body: params.body,
+              bodyHtml: params.bodyHtml,
+              attachments: prepared.inline,
+            })
+          : params.body,
         fromAddress: from.address,
         recipients: pgpRecipients,
         settings: pgp,
         passphrase: params.pgpPassphrase,
       })
-      // Deliberately no bodyHtml: the HTML part would carry the plaintext the
-      // PGP layer exists to protect.
       pgpRfc = bytesToMessageString(
         new TextEncoder().encode(
           buildRfc2822({
@@ -295,9 +336,13 @@ export async function buildWraps(
   }
   const pgpKeyed = new Set(pgpRecipients.map((a) => a.trim().toLowerCase()))
 
+  // Nostr-native recipients read `imeta` tags directly — no share-link
+  // fallback needed, so the same tags apply to every native wrap. A recipient
+  // we hold a key for gets the shared encrypted document; the rest get the
+  // plaintext one.
   for (const r of nostrTargets) {
     const rfc = pgpKeyed.has(r.headerAddress.trim().toLowerCase()) ? pgpRfc : undefined
-    await add(r.pubkey, undefined, rfc)
+    await add(r.pubkey, undefined, rfc, prepared.imetaTags)
   }
 
   if (legacy.length) {
@@ -337,17 +382,100 @@ export async function buildWraps(
     // so every recipient sees the complete audience, including those who
     // received it in the other form — the standard "you were BCC'd by
     // encryption" transparency a mixed send must preserve.
-    if (pgpRfc) {
-      const encryptable = legacy.filter((a) => pgpKeyed.has(a.trim().toLowerCase()))
-      const plaintext = legacy.filter((a) => !pgpKeyed.has(a.trim().toLowerCase()))
-      if (encryptable.length) await add(ctx.bridgePubkey, encryptable, pgpRfc)
-      if (plaintext.length) await add(ctx.bridgePubkey, plaintext)
-    } else {
-      await add(ctx.bridgePubkey, legacy)
+    const encryptable = legacy.filter((a) => pgpKeyed.has(a.trim().toLowerCase()))
+    const plaintext = legacy.filter((a) => !pgpKeyed.has(a.trim().toLowerCase()))
+
+    // Legacy recipients have no mailstr client to read an `imeta` tag with,
+    // so Blossom-hosted attachments ride as a small `attachments.txt`
+    // share-link list instead (prepared above) — added on TOP of the same
+    // inline attachments every other body gets, never instead of them.
+    const legacyAttachments = [...prepared.inline, ...prepared.legacyExtra]
+
+    // The legacy encrypted document differs from the shared `pgpRfc` only when
+    // it must also carry `attachments.txt`. That file is legacy-only by
+    // design: a native reader's client decrypts the real `imeta` file
+    // directly, so putting the link list in the shared document would list
+    // every hosted file twice. Reuse the shared document when there is no
+    // such extra — one encryption, not two. The list and the decryption key
+    // inside its links ride the armor, never the cleartext envelope
+    // (buildMimeBody's output is the whole PGP payload — see the note above).
+    let legacyRfc = pgpRfc
+    if (params.encrypt && pgp && encryptable.length && prepared.legacyExtra.length) {
+      try {
+        const { encryptBody } = await import('@/app/lib/pgp/compose')
+        const armored = await encryptBody({
+          body: buildMimeBody({
+            body: params.body,
+            bodyHtml: params.bodyHtml,
+            attachments: legacyAttachments,
+          }),
+          fromAddress: from.address,
+          recipients: encryptable,
+          settings: pgp,
+          passphrase: params.pgpPassphrase,
+        })
+        legacyRfc = bytesToMessageString(
+          new TextEncoder().encode(
+            buildRfc2822({
+              from,
+              to: fullTo,
+              cc: fullCc,
+              subject: params.subject,
+              body: armored,
+              inReplyTo: params.inReplyTo,
+              references: params.references,
+            }),
+          ),
+        )
+      } catch (e) {
+        // Fail closed, same as the shared document: a locked key must never
+        // silently downgrade a legacy recipient's attachments to cleartext.
+        return {
+          wraps: [],
+          targets: [],
+          errors: [
+            `Could not encrypt this message: ${e instanceof Error ? e.message : String(e)}`,
+          ],
+        }
+      }
+    }
+
+    // The plaintext document picks up `attachments.txt` too, on the same
+    // terms. With no extra it is the already-built `content` (inline files
+    // included), so we avoid rebuilding it.
+    const plaintextContent = prepared.legacyExtra.length
+      ? bytesToMessageString(
+          new TextEncoder().encode(
+            buildRfc2822({
+              from,
+              to: fullTo,
+              cc: fullCc,
+              subject: params.subject,
+              body: params.body,
+              bodyHtml: params.bodyHtml,
+              inReplyTo: params.inReplyTo,
+              references: params.references,
+              attachments: legacyAttachments,
+            }),
+          ),
+        )
+      : undefined
+
+    // Encrypted document first: its recipients get ciphertext, and the document
+    // lists the full audience. The plaintext wrap (when any) follows with the
+    // same full headers.
+    if (encryptable.length && legacyRfc) {
+      await add(ctx.bridgePubkey, encryptable, legacyRfc)
+    }
+    if (plaintext.length) {
+      await add(ctx.bridgePubkey, plaintext, plaintextContent)
     }
   }
 
-  await add(senderPubkey, undefined, pgpRfc)
+  // The self-copy (Sent folder) is read by our own client, same as a native
+  // recipient — it gets the real `imeta` tags too, not the legacy link list,
+  // and the shared encrypted document (inline files included) when keyed.
+  await add(senderPubkey, undefined, pgpRfc, prepared.imetaTags)
 
   return { wraps, targets, errors: [] }
 }

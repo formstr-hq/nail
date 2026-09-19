@@ -3,13 +3,14 @@ import {
   unwrapAndVerify,
   messageStringToBytes,
   parseImetaTags,
+  detectPgpMimeArmor,
   type ProtocolSigner,
 } from '@protocol'
 import { parseRfc2822 } from './rfc2822'
 import type { Attachment, Email } from '@/app/types/mail'
 
 /** The shape postal-mime hands back; imported structurally to avoid a dep. */
-type ParsedAttachment = {
+export type ParsedAttachment = {
   filename?: string | null
   mimeType?: string
   content: ArrayBuffer | Uint8Array | string
@@ -47,7 +48,7 @@ export type DecodeResult =
  * appears when the parser was asked for an encoding we do not request, so it
  * is decoded as UTF-8 rather than dropped.
  */
-function inlineAttachments(parsed: ParsedAttachment[] | undefined): Attachment[] {
+export function inlineAttachments(parsed: ParsedAttachment[] | undefined): Attachment[] {
   return (parsed ?? []).map((a) => {
     const data =
       typeof a.content === 'string'
@@ -70,9 +71,11 @@ function inlineAttachments(parsed: ParsedAttachment[] | undefined): Attachment[]
  * "Version: 1") and an `application/octet-stream` data part holding the
  * actual armored ciphertext. postal-mime does not understand this structure —
  * it has no `text`/`html` for a message shaped this way, and simply hands
- * both parts back as opaque attachments. Detect that pairing here and lift the
- * armor out so it can flow through the same `email.body` path inline-PGP mail
- * already uses, rather than teaching every PGP consumer a second code path.
+ * both parts back as opaque attachments. Detection itself lives in
+ * `@protocol`'s `detectPgpMimeArmor` — the bridge's inbound offload path
+ * (`inboundAttachments.ts`) needs the exact same check, for the opposite
+ * reason: to make sure it does NOT treat this ciphertext part as a
+ * strippable attachment. One implementation, not two that can drift.
  *
  * Returns the data part alongside the armor text so the caller can exclude
  * exactly that part (by reference) from the attachment list — other
@@ -82,18 +85,17 @@ function extractPgpMime(
   attachments: ParsedAttachment[] | undefined,
 ): { armored: string; dataPart: ParsedAttachment } | null {
   const atts = attachments ?? []
-  if (!atts.some((a) => a.mimeType === 'application/pgp-encrypted')) return null
-
-  for (const a of atts) {
-    if (a.mimeType !== 'application/octet-stream') continue
-    const bytes =
-      typeof a.content === 'string'
-        ? new TextEncoder().encode(a.content)
-        : new Uint8Array(a.content instanceof Uint8Array ? a.content : new Uint8Array(a.content))
-    const text = new TextDecoder().decode(bytes)
-    if (text.includes('-----BEGIN PGP MESSAGE-----')) return { armored: text, dataPart: a }
-  }
-  return null
+  const match = detectPgpMimeArmor(
+    atts.map((a) => ({
+      mimeType: a.mimeType ?? '',
+      content:
+        typeof a.content === 'string'
+          ? new TextEncoder().encode(a.content)
+          : new Uint8Array(a.content instanceof Uint8Array ? a.content : new Uint8Array(a.content)),
+    })),
+  )
+  if (!match) return null
+  return { armored: match.armored, dataPart: atts[match.dataPartIndex] }
 }
 
 /**
@@ -109,10 +111,14 @@ function hostedAttachments(tags: string[][]): Attachment[] {
   return parseImetaTags(tags).map((a) => ({
     filename: a.filename,
     contentType: a.mimeType,
-    size: undefined,
+    // Known upfront for the drive-sdk format (carried in imeta); the legacy
+    // format and unencrypted hosting don't know it until fetched.
+    size: a.size,
     blossomUrl: a.url,
     blossomKey: a.encryptionKey,
     blossomNonce: a.decryptionNonce,
+    blossomBlobHash: a.blobHash,
+    blossomFileHash: a.unencryptedFileHash,
   }))
 }
 

@@ -27,6 +27,21 @@ export const KIND_HEALTH_PING = 1303;
 /** NIP-42 client authentication event. */
 export const KIND_CLIENT_AUTH = 22242;
 
+/** NIP-78 arbitrary custom app data. Both mail settings (client-side,
+ *  NIP-44-encrypted to self) and the Blossom server list below (unencrypted)
+ *  use this kind, distinguished by their `d` tag. */
+export const KIND_SETTINGS = 30078;
+
+/**
+ * `d` tag for the unencrypted, per-account Blossom-server-list event (see
+ * `attachmentUpload.ts`'s module doc and the plan's "Server discovery"
+ * section). Centralized here — not the standard cross-app BUD-03 kind-10063
+ * list, and not inside the encrypted mail-settings blob either — because
+ * both the client (publishes it) and the bridge (reads a recipient's, for
+ * inbound attachment offload) must agree on the exact string.
+ */
+export const BLOSSOM_SERVERS_D_TAG = "mail-blossom-servers";
+
 /** Rumors older than this are rejected as replays (§6B step 7). */
 export const MAX_RUMOR_AGE_SECONDS = 300;
 

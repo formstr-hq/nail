@@ -505,7 +505,267 @@ on staging, and outbound legacy mail routed through the production bridge.
   `"mailstr.app"` and 0 staging matches); `https://stg.mailstr.app/mails/`
   returns 200 and references the new chunk.
 
+## 2026-09-16 — Attachments, part 1: `@formstr/drive-sdk` wire format + shared upload/decrypt module
 
+Context consulted: the three entries above, per rule 15. Full plan (multi-
+part; this is the first increment) at
+`~/.claude/plans/rustling-spinning-crab.md` — sending attachments was out of
+scope per `docs/ARCHITECTURE.md` §10 pending the `formstr-drive` SDK, which
+now exists on npm as `@formstr/drive-sdk`.
+
+### What changed
+
+1. **Added `@formstr/drive-sdk` (^0.1.0)** to `nostr-bridge/` and
+   `client/web/` (separate pnpm workspaces — installed in each).
+2. **`imeta` wire format updated** (`protocol/attachments.ts`): drive-sdk's
+   chunked AES-GCM needs `x` (ciphertext hash), `ox` (plaintext hash), and
+   `size` (new fields) but no nonce (deterministic per-chunk nonces) and no
+   chunk-size field (both sides always use the SDK's `DEFAULT_CHUNK_SIZE` by
+   construction — confirmed against the SDK's own source, not against
+   `formstr-drive`'s app code, which lags the SDK). `decryption-nonce`
+   remains optional and still selects the legacy one-shot-GCM decode path —
+   **never removed**, so attachments already on relays before this change
+   stay readable. `buildImetaTag` added as the parser's inverse.
+3. **New shared module `protocol/attachmentUpload.ts`** (exported via
+   `@protocol`, runs in both the bridge and the browser — no Node builtins):
+   `uploadAttachment` (encrypt via drive-sdk, sign the BUD-01 auth with a
+   **fresh throwaway keypair per attachment**, discarded after — no
+   delete/list capability kept, deliberately, since mail attachments are
+   never managed post-send; tries each configured server in order, first
+   success wins) and `decryptAttachmentBlob` (format-detecting: drive-sdk
+   shape vs. legacy shape vs. hosted-in-the-clear).
+4. **Deleted `nostr-bridge/src/blossom-client.ts`** (rule 14): its upload
+   path had zero callers, and its decrypt path is now
+   `decryptAttachmentBlob`'s legacy branch. Confirmed zero real importers
+   repo-wide before deleting (only comment references, since updated).
+5. **Client receive path consolidated onto the shared module**:
+   `lib/mail/attachments.ts#resolveAttachment` now calls
+   `decryptAttachmentBlob` from `@protocol` instead of a duplicate WebCrypto
+   implementation (AGENTS rule 2 — one implementation, not two that can
+   drift). `Attachment` type and `receive.ts#hostedAttachments` gained
+   `blossomBlobHash`/`blossomFileHash`/known-upfront `size`.
+
+### Not done yet (see the plan doc for the rest)
+
+Compose-side upload, the size-threshold inline/Blossom decision, the
+`mail-blossom-servers` settings event + onboarding/settings UI + test-and-
+delete probe, the bridge's inbound (SMTP→Nostr) wiring, and the legacy-
+recipient `naddr`-based share-link path (`attachments.txt`) — including the
+comment posted on `formstr-hq/formstr-drive#65` proposing naddr support,
+since neither `main` nor that PR has it today.
+
+### Verification (at this working tree)
+
+- `nostr-bridge/`: `npx vitest run` — 100/100 pass (12 new, in
+  `attachments.test.ts` + `attachmentUpload.test.ts`); `npx tsc --noEmit` —
+  clean.
+- `client/web/`: `npx tsc -b` — clean. `npx vitest run` — 261/265 pass; the
+  4 failures (`addresses.test.ts`, `composeFields.test.ts`) are pre-existing
+  and unrelated — a local `stg.mailstr.app` vs `mailstr.app` `BRIDGE_DOMAIN`
+  env mismatch (see the entry above), confirmed via `git status` that none
+  of the failing files were touched by this change.
+
+## 2026-09-16 — Attachments, part 2: compose UI, settings/onboarding, bridge inbound offload — plan complete
+
+Context consulted: the four entries above, per rule 15. Completes
+`~/.claude/plans/rustling-spinning-crab.md` (part 1 above did the wire
+format + shared upload/decrypt module). Three corrections were made to the
+plan mid-flight (by the user, during planning) before this part started:
+Blossom server discovery moved off the standard BUD-03 kind-10063 list onto
+a second unencrypted settings event; the `imeta` format drops any chunk-size
+field (confirmed unneeded against `@formstr/drive-sdk`'s own source); and
+the bridge does **not** reconstruct MIME attachments outbound — legacy
+(email) recipients instead get an `attachments.txt` of `naddr`-based share
+links, built client-side. All three are reflected below.
+
+### What changed
+
+**Server discovery** (`BLOSSOM_SERVERS_D_TAG` added to
+`protocol/constants.ts`, imported by both sides — the one truly
+project-specific, drift-prone string):
+- `lib/nostr/blossomServers.ts` (client): `fetchBlossomServers`/
+  `publishBlossomServers` — an unencrypted kind-30078 event, `d=
+  mail-blossom-servers`, `server` tags — mirrors `lib/nostr/relays.ts`'s
+  kind-10050 pattern exactly. Default when unpublished:
+  `https://nostr.download/`.
+- `lib/nostr/blossomServerTest.ts`: BUD-06 probe + a real encrypted
+  upload/download/**delete** round trip with a throwaway key.
+- Bridge: `UserResolver.getBlossomServers(pubkey)` — same event, queried on
+  the recipient's own DM relays (resolved first, like `getDmRelays`),
+  falling back to `config.blossomServerUrl` (already existed, unused until
+  now — default `https://nostr.download`).
+
+**Compose UI**: `hooks/compose/useComposerAttachments.ts` (file→bytes,
+Android 25 MB cap via `isNativeApp()` — Capacitor native is Android-only
+today) + `components/compose/AttachmentList.tsx`, wired into
+`ComposeModal.tsx`. `lib/mail/rfc2822.ts#buildRfc2822` gained a
+`multipart/mixed` attachments param.
+
+**Send-path orchestration** (`lib/mail/composeAttachments.ts`, wired into
+`lib/mail/send.ts#buildWraps`): classifies each attachment inline-vs-Blossom
+against `MAX_PLAINTEXT_BYTES` (repurposing the previously-unused
+`BLOSSOM_THRESHOLD_BYTES`); uploads oversized ones via `uploadAttachment`
+against the sender's own configured servers; `imeta` tags go on the
+Nostr-bound rumors (native recipients + self-copy) only. For legacy
+recipients, each Blossom-hosted attachment also gets a throwaway
+drive-sdk "shared-file" metadata event (`createSharedFileMetadata`, signed
+by the *same* ephemeral key as the Blossom upload auth — no second key
+minted) published to the sender's relays, encoded as an `naddr` link
+(`lib/mail/shareLink.ts`) and collected into `attachments.txt` — inlined
+**only** on the legacy-bound body (plaintext and PGP-encrypted variants
+alike, so PGP protects the link list for free — it's just text going
+through the same body-encryption path). Total upload failure falls back to
+an inline `.txt` naming the per-server errors, same idea client- and
+bridge-side. `buildMailRumor` (`protocol/mail.ts`) gained an optional
+`imetaTags` param to carry this.
+
+**`naddr` share link** (`lib/mail/shareLink.ts`): provisional format —
+`https://drive.formstr.app/?naddr=<naddr>&key=<hex>` — since neither
+`formstr-drive`'s `main` nor its PR #65 (which adds a different, custom
+`#shared=` hash-based link) supports `naddr` today. Posted
+[a comment on formstr-drive#65](https://github.com/formstr-hq/formstr-drive/pull/65#issuecomment-5699287738)
+proposing it; that PR's `SharedView` needs to add resolution for this format
+before the click-through experience works end-to-end — nail's half is
+built and unit-tested regardless.
+
+**Settings/onboarding UI**: `components/BlossomServerManager.tsx` (mirrors
+`RelayManager`) + `components/settings/BlossomServerSetup.tsx` (shared
+edit→confirm→test→save flow, own "Test & Save" action rather than staging
+into `SettingsModal`'s generic Save — the test-gate needs its own network
+round trip regardless of the rest of the form) used by both a new
+"Attachments" settings section and a new onboarding step
+(`components/onboarding/BlossomOnboardingStep.tsx`) inserted into
+`OnboardingModal.tsx` between relay confirmation and the `onboardedAt`
+stamp.
+
+**Bridge inbound** (`inboundAttachments.ts`, wired into
+`lmtp-server.ts#handleMessage`): no-op when the raw message already fits
+under `MAX_PLAINTEXT_BYTES` (the common case, and the case every existing
+`lmtp-server.test.ts` fixture exercises). Otherwise parses with
+`mailparser`, offloads attachments over 60 KB to the recipient's Blossom
+servers, and rebuilds the message via `nodemailer`'s `MailComposer`,
+explicitly preserving `Message-ID`/`Date`/`References`/`In-Reply-To` (exact
+MIME framing is not preserved — documented as a best-effort tradeoff, the
+only way to get an otherwise-permanently-bouncing oversized message under
+the NIP-44 ceiling at all). This closes a real latent bug: today, any
+inbound email whose raw bytes exceed 65535 would throw at the NIP-44 encrypt
+step and 451-retry forever, since retrying never changes the size.
+
+**E2e**: `e2e/app/helpers.ts#completeOnboarding` updated for the new
+Blossom onboarding step (skips it) — every spec using the helper still
+passes.
+
+### Verification (at this working tree)
+
+- `nostr-bridge/`: `npx tsc --noEmit` clean; `npx vitest run` — 110/110 pass
+  (10 new: `user-resolver.test.ts`, `inboundAttachments.test.ts`).
+- `e2e-nostr/`: `npx tsc --noEmit` clean; `test-attachment-utils.test.ts`
+  8/8 pass (one pre-existing fixture's expected object updated for the new
+  `blobHash`/`unencryptedFileHash`/`size` fields it was already carrying in
+  its tag but the old parser ignored). The infra-dependent suites
+  (`test-inbound`/`test-outbound`/`test-mail`/`test-security`) need a live
+  relay + mailcow not available in this environment — unchanged from the
+  "Not yet exercised" status in ARCHITECTURE.md.
+- `client/web/`: `npx tsc -b` clean; `npx eslint .` clean; `npx vitest run`
+  — 311/315 pass (50 new tests; the same 4 pre-existing/unrelated failures
+  as part 1). `pnpm --filter mailstr-web build` (tsc + vite + SSR +
+  prerender) succeeds. `npx playwright test` (full suite, 15 specs) —
+  14/15 pass; the one failure (`buy-address.spec.ts`) is the identical
+  pre-existing `stg.mailstr.app` vs hardcoded `mailstr.app` local-env
+  mismatch, confirmed by grepping `.env` and `git status` (file untouched).
+- Not run: the Capacitor Android build (`pnpm --filter mailstr-client
+  build` → `cap sync` → gradle) — the native shell consumes the same web
+  bundle unchanged, and the Android-specific piece (the 25 MB cap) is
+  covered by `useComposerAttachments.test.ts` via a mocked `isNativeApp()`.
+
+## 2026-09-17 — Full RFC 3156 PGP encryption for attachments; fixes a real confidentiality bug from part 2
+
+Context consulted: the five entries above, per rule 15. Prompted by the user
+asking how large PGP-encrypted attachments are handled — answering honestly
+required re-reading part 2's own PGP-legacy code path, which turned up a bug
+part 2 shipped without noticing.
+
+### The bug
+
+`lib/mail/send.ts`'s mixed-encryption-for-legacy-PGP branch called
+`encryptBody({ body: params.body })` — encrypting only the plaintext body —
+then appended `legacyAttachments` (inline files **and** `attachments.txt`,
+whose share links carry the Blossom decryption key) as separate,
+**unencrypted** `multipart/mixed` parts alongside the armor. Turning PGP on
+did nothing for attachment confidentiality: a small attachment's real bytes,
+or a "private" file's decryption key, rode in cleartext next to the
+encrypted body. Caught only because the user asked a follow-up question and
+a prior summary claiming this was "covered by PGP for free" turned out to be
+untested and wrong.
+
+### What changed
+
+**Outbound (the fix).** `lib/mail/rfc2822.ts` splits `buildRfc2822` into a
+new `buildMimeBody({body, bodyHtml, attachments})` (starting at
+`Content-Type`, no RFC 2822 header block) plus the existing header-adding
+wrapper. `send.ts`'s PGP branch now builds the *entire* pre-encryption MIME
+body (text + inline attachments + `attachments.txt`) via `buildMimeBody`
+and encrypts that whole string — real RFC 3156 semantics, delivered as
+inline armor of a nested MIME entity (matches how Proton's PGP/MIME already
+arrives on the receive side). The outer envelope carries only the armor,
+nothing beside it.
+
+**Inbound, real attachments.** `hooks/usePgpMessage.ts`'s
+`unwrapMimeEnvelope` — which already re-parsed a decrypted MIME-shaped
+plaintext for `text`/`html` (the Proton case) — now also extracts
+attachments via `receive.ts`'s `inlineAttachments` (newly exported, one
+implementation for both the outer and the PGP-inner MIME parse).
+
+**Inbound, seamless share-link resolution (per instruction — "they don't
+need to know about the txt file thing").** New `lib/mail/attachmentsTxt.ts`
+parses the decrypted `attachments.txt` part's `filename: <link>` lines into
+ordinary-looking `Attachment` entries (`shareLinkTarget`/`shareLinkKey`),
+excluded from the real-attachment list so the raw text file itself is never
+shown. New `lib/mail/shareLinkResolve.ts` resolves one of those on demand —
+queries the link's relays for the shared-file event, `decryptSharedFileMetadata`
+(drive-sdk), then downloads+decrypts the blob — wired into
+`resolveAttachment` so `AttachmentRow`/download need no special case at all.
+
+**UI wiring.** `usePgpMessage` moved from being called inside
+`components/email/MessageBody.tsx` to `components/EmailView.tsx` (which
+already renders the attachment list) so `pgp.attachments` can be merged into
+what's shown — one hook call, not two redundant decrypts. `MessageBody`
+became a pure presenter (`pgp`/`onRetryUnlock` props instead of owning the
+hook + passphrase-retry state).
+
+**Bridge-side correctness fix (found while auditing the inbound path for
+this change, not requested but necessary).** `inboundAttachments.ts`'s
+generic per-attachment offload loop, added in part 2, did not know about
+PGP/MIME: for a genuinely oversized external PGP/MIME email, its
+`application/octet-stream` "attachment" *is* the encrypted message (real
+attachments packed inside the ciphertext), not a strippable extra — the old
+code would have uploaded it to Blossom and stripped it from the rebuilt
+message, leaving an empty, undecryptable shell. Extracted the existing
+`extractPgpMime` detection out of `receive.ts` into shared
+`protocol/pgpMime.ts#detectPgpMimeArmor` (one implementation, used by both
+the client's decode-time lift-the-armor-out path and the bridge's
+don't-touch-this-part guard) and made `offloadLargeAttachments` no-op
+(same as "nothing to strip") whenever it detects this shape, rather than
+corrupt it. **Scope note:** this only guarantees no corruption — actually
+offloading an oversized external PGP/MIME ciphertext blob (so it can be
+delivered at all) is out of scope, same bounce-forever behavior as before
+any of this attachments work existed.
+
+### Verification (at this working tree)
+
+- `nostr-bridge/`: `npx tsc --noEmit` clean; `npx vitest run` — 115/115 pass
+  (4 new: `protocol/pgpMime.test.ts`; 1 new regression test in
+  `inboundAttachments.test.ts` proving the corruption guard).
+- `e2e-nostr/`: `npx tsc --noEmit` clean.
+- `client/web/`: `npx tsc -b` clean; `npx eslint .` clean; `npx vitest run`
+  — 319/323 pass (10 new: `rfc2822.test.ts` additions,
+  `usePgpMessage.test.ts`, `shareLinkResolve.test.ts`, a rewritten
+  `send.test.ts` regression test that decrypts the PGP branch and asserts
+  the attachment/link never appears in cleartext; same 4 pre-existing/
+  unrelated failures as before). `pnpm --filter mailstr-web build`
+  succeeds. `npx playwright test` on `sender-proof`, `create-onboarding`,
+  `compose-from`, `compose-bounce-cta` (the specs touching `EmailView`/
+  onboarding) — 6/6 pass.
 
 ## 2026-09-17 — Outbound mail rides the backend send-wrap API (relay fallback)
 

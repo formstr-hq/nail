@@ -118,6 +118,7 @@ export async function buildInboundWrap(
   raw: string,
   recipientPubkey: string,
   signer: ProtocolSigner,
+  imetaTags?: string[][],
 ): Promise<Event> {
   // Generate the wrap's ephemeral key first and pass the SAME key into the
   // rumor (as the deletable-mail WRAP_KEY_TAG) and the wrap itself — splitting
@@ -128,6 +129,7 @@ export async function buildInboundWrap(
     recipientPubkey,
     rfc2822: raw,
     wrapSecret: ephemeralSk,
+    imetaTags,
   });
   return sealAndWrap(rumor, recipientPubkey, signer, { ephemeralSk });
 }
@@ -138,8 +140,16 @@ export async function publishMail(params: {
   recipientPubkey: string;
   signer: ProtocolSigner;
   relays: string[];
+  /** `imeta` tags for attachments already offloaded to Blossom — see
+   *  `inboundAttachments.ts`. Absent for a message with nothing to offload. */
+  imetaTags?: string[][];
 }): Promise<boolean> {
-  const wrap = await buildInboundWrap(params.raw, params.recipientPubkey, params.signer);
+  const wrap = await buildInboundWrap(
+    params.raw,
+    params.recipientPubkey,
+    params.signer,
+    params.imetaTags,
+  );
   const relays = [...new Set(params.relays)];
   const results = await Promise.all(
     relays.map((relay) => publishToRelay(relay, wrap, params.signer)),

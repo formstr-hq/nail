@@ -2,7 +2,22 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vite
 import type { Event } from 'nostr-tools'
 import { nip19 } from 'nostr-tools'
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
-import { keySigner, unwrapAndVerify, deliverTargets, messageStringToBytes } from '@protocol'
+import { keySigner, unwrapAndVerify, deliverTargets, messageStringToBytes, parseImetaTags } from '@protocol'
+import type { PreparedAttachments } from './composeAttachments'
+
+// buildWraps is documented as "testable without relays" — prepareAttachments
+// (the piece that actually touches Blossom/relays for oversized attachments)
+// is tested on its own in composeAttachments.test.ts; here it's mocked so
+// these tests only verify buildWraps routes its output to the right bodies
+// and rumors.
+let preparedOverride: PreparedAttachments = { inline: [], imetaTags: [], legacyExtra: [] }
+const prepareAttachments = vi.fn<(...a: unknown[]) => Promise<PreparedAttachments>>(
+  async () => preparedOverride,
+)
+vi.mock('./composeAttachments', () => ({
+  prepareAttachments: (...a: unknown[]) => prepareAttachments(...a),
+}))
+
 import { buildWraps } from './send'
 import { clearProbeCache } from '@/app/lib/nostr/nip05'
 import { generateKeySet, encryptPrivateKey, parsePgpMessage, decryptMessage } from '@/app/lib/pgp/openpgp'
@@ -38,6 +53,8 @@ beforeEach(() => {
     'fetch',
     vi.fn(() => new Response(JSON.stringify({ names: { alice: ALICE_PK } }))),
   )
+  preparedOverride = { inline: [], imetaTags: [], legacyExtra: [] }
+  prepareAttachments.mockClear()
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -530,5 +547,162 @@ describe('buildWraps', () => {
       const decoded = new TextDecoder().decode(messageStringToBytes(doc.rumor.content))
       expect(decoded).not.toContain('unlocked secret')
     })
+  })
+
+  describe('attachments', () => {
+    const IMETA_TAG = ['imeta', 'url https://blossom.example/hash', 'decryption-key ' + 'b'.repeat(64)]
+
+    it('passes hasLegacyRecipients correctly to prepareAttachments', async () => {
+      await buildWraps({ ...base, to: ['bob@example.org'] })
+      expect(prepareAttachments).toHaveBeenCalledWith(
+        undefined,
+        base.body,
+        undefined,
+        ALICE_PK,
+        true, // legacy recipient present
+      )
+
+      prepareAttachments.mockClear()
+      const bobPk = getPublicKey(generateSecretKey())
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Response(JSON.stringify({ names: { alice: ALICE_PK, bob: bobPk } }))),
+      )
+      await buildWraps({ ...base, to: ['bob@mailstr.app'] })
+      expect(prepareAttachments).toHaveBeenCalledWith(undefined, base.body, undefined, ALICE_PK, false)
+    })
+
+    it('inlines a prepared inline attachment into every body', async () => {
+      preparedOverride = {
+        inline: [{ filename: 'a.txt', contentType: 'text/plain', bytes: new TextEncoder().encode('hi') }],
+        imetaTags: [],
+        legacyExtra: [],
+      }
+      const { wraps } = await buildWraps({ ...base, to: ['b@example.org'] })
+      const bridgeResult = await unwrapAndVerify(toBridge(wraps)[0], keySigner(BRIDGE_SK))
+      expect(bridgeResult.ok).toBe(true)
+      if (!bridgeResult.ok) return
+      const decoded = new TextDecoder().decode(messageStringToBytes(bridgeResult.rumor.content))
+      expect(decoded).toContain('filename="a.txt"')
+    })
+
+    it('adds imeta tags to native/self rumors but not the legacy bridge rumor', async () => {
+      preparedOverride = { inline: [], imetaTags: [IMETA_TAG], legacyExtra: [] }
+      const bobPk = getPublicKey(generateSecretKey())
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Response(JSON.stringify({ names: { alice: ALICE_PK, bob: bobPk } }))),
+      )
+      const { wraps } = await buildWraps({ ...base, to: ['bob@mailstr.app', 'c@example.org'] })
+
+      const selfWrap = wraps.find(
+        (w) => w.tags.some((t) => t[0] === 'p' && t[1] === ALICE_PK),
+      )!
+      const selfResult = await unwrapAndVerify(selfWrap, keySigner(ALICE_SK))
+      expect(selfResult.ok).toBe(true)
+      if (selfResult.ok) {
+        expect(parseImetaTags(selfResult.rumor.tags)).toHaveLength(1)
+      }
+
+      const bridgeResult = await unwrapAndVerify(toBridge(wraps)[0], keySigner(BRIDGE_SK))
+      expect(bridgeResult.ok).toBe(true)
+      if (bridgeResult.ok) {
+        expect(parseImetaTags(bridgeResult.rumor.tags)).toHaveLength(0)
+      }
+    })
+
+    it('adds legacyExtra only to the legacy bridge body, never the native/self body', async () => {
+      preparedOverride = {
+        inline: [],
+        imetaTags: [IMETA_TAG],
+        legacyExtra: [
+          { filename: 'attachments.txt', contentType: 'text/plain', bytes: new TextEncoder().encode('link') },
+        ],
+      }
+      const bobPk = getPublicKey(generateSecretKey())
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Response(JSON.stringify({ names: { alice: ALICE_PK, bob: bobPk } }))),
+      )
+      const { wraps } = await buildWraps({ ...base, to: ['bob@mailstr.app', 'c@example.org'] })
+
+      const selfWrap = wraps.find((w) => w.tags.some((t) => t[0] === 'p' && t[1] === ALICE_PK))!
+      const selfResult = await unwrapAndVerify(selfWrap, keySigner(ALICE_SK))
+      expect(selfResult.ok).toBe(true)
+      if (selfResult.ok) {
+        const decoded = new TextDecoder().decode(messageStringToBytes(selfResult.rumor.content))
+        expect(decoded).not.toContain('attachments.txt')
+      }
+
+      const bridgeResult = await unwrapAndVerify(toBridge(wraps)[0], keySigner(BRIDGE_SK))
+      expect(bridgeResult.ok).toBe(true)
+      if (bridgeResult.ok) {
+        const decoded = new TextDecoder().decode(messageStringToBytes(bridgeResult.rumor.content))
+        expect(decoded).toContain('filename="attachments.txt"')
+      }
+    })
+
+    it('encrypts legacyExtra INSIDE the PGP armor — never in the cleartext envelope', async () => {
+      const aliceSet = await generateKeySet({ email: 'alice@mailstr.app' })
+      const bobSet = await generateKeySet({ email: 'bob@gmail.com' })
+      preparedOverride = {
+        inline: [],
+        imetaTags: [IMETA_TAG],
+        legacyExtra: [
+          {
+            filename: 'attachments.txt',
+            contentType: 'text/plain',
+            bytes: new TextEncoder().encode('secret-file.pdf: https://drive.formstr.app/?naddr=x&key=y'),
+          },
+        ],
+      }
+      const { wraps } = await buildWraps({
+        ...base,
+        to: ['bob@gmail.com'],
+        encrypt: true,
+        pgp: {
+          pgpKeys: {
+            'alice@mailstr.app': {
+              publicKey: aliceSet.v4.publicKey,
+              privateKey: aliceSet.v4.privateKey,
+              fingerprint: aliceSet.v4.fingerprint,
+              v4: aliceSet.v4,
+              v6: aliceSet.v6,
+            },
+          },
+          pgpKeyring: await addToKeyring({}, bobSet.v4.publicKey),
+        },
+      })
+      const bridgeResult = await unwrapAndVerify(toBridge(wraps)[0], keySigner(BRIDGE_SK))
+      expect(bridgeResult.ok).toBe(true)
+      if (!bridgeResult.ok) return
+      const decoded = new TextDecoder().decode(messageStringToBytes(bridgeResult.rumor.content))
+      expect(decoded).toContain('-----BEGIN PGP MESSAGE-----')
+
+      // The bug this regression-tests: attachments.txt (and the Blossom
+      // decryption key inside its link) must never appear in the cleartext
+      // envelope alongside the armor.
+      expect(decoded).not.toContain('attachments.txt')
+      expect(decoded).not.toContain('secret-file.pdf')
+      expect(decoded).not.toContain('key=y')
+
+      // It must be recoverable by decrypting — full RFC 3156 semantics: the
+      // PGP payload is the entire MIME body (attachments included), so a
+      // receiving PGP/MIME-aware client (or usePgpMessage.ts's own
+      // unwrapMimeEnvelope) can pull the real attachment back out.
+      const begin = decoded.indexOf('-----BEGIN PGP MESSAGE-----')
+      const end = decoded.indexOf('-----END PGP MESSAGE-----') + '-----END PGP MESSAGE-----'.length
+      const armored = decoded.slice(begin, end)
+      const result = await decryptMessage({
+        message: await parsePgpMessage(armored),
+        privateKey: bobSet.v4.privateKey,
+      })
+      expect(result.text).toContain('Content-Type: multipart/mixed')
+      expect(result.text).toContain('filename="attachments.txt"')
+      const b64Match = result.text.match(/filename="attachments\.txt"\r?\n\r?\n([\s\S]*?)\r?\n--/)
+      expect(b64Match).not.toBeNull()
+      const decodedAttachment = atob(b64Match![1].replace(/\r?\n/g, ''))
+      expect(decodedAttachment).toContain('secret-file.pdf')
+    }, 30_000)
   })
 })

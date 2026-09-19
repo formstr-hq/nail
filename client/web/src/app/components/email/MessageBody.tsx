@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useThemeStore, resolveTheme } from '@/app/store/theme'
-import { usePgpMessage } from '@/app/hooks/usePgpMessage'
+import type { PgpMessageState } from '@/app/hooks/usePgpMessage'
 import { setSessionPassphrase } from '@/app/lib/pgp/session'
 import type { Email } from '@/app/types/mail'
 import { buildEmailFrame, hasRemoteContent } from '@/app/lib/mail/emailFrame'
@@ -16,14 +16,26 @@ function PlainBody({ text }: { text: string }) {
   )
 }
 
-export function MessageBody({ email, senderAddress }: { email: Email; senderAddress: string }) {
+/**
+ * A pure presenter — `pgp` is computed by `usePgpMessage` in `EmailView`
+ * (not here), because `EmailView` also needs `pgp.attachments` to merge into
+ * the attachment list it renders below this component; computing the hook
+ * here too would decrypt every PGP message twice for no reason.
+ */
+export function MessageBody({
+  email,
+  pgp,
+  onRetryUnlock,
+}: {
+  email: Email
+  pgp: PgpMessageState
+  /** Bumps the passphrase-retry nonce up in EmailView after Unlock is used. */
+  onRetryUnlock: () => void
+}) {
   const [allowRemote, setAllowRemote] = useState(false)
-  const [passphraseNonce, setPassphraseNonce] = useState(0)
   const preference = useThemeStore((s) => s.preference)
   const dark = resolveTheme(preference) === 'dark'
   const observerRef = useRef<ResizeObserver | null>(null)
-
-  const pgp = usePgpMessage(email, senderAddress, passphraseNonce)
 
   // A decrypted PGP/MIME envelope carries its own html part (see
   // usePgpMessage's unwrapMimeEnvelope); that's what actually renders, in
@@ -134,7 +146,7 @@ export function MessageBody({ email, senderAddress }: { email: Email; senderAddr
             const pass = window.prompt('Enter your PGP key passphrase')
             if (pass) {
               setSessionPassphrase(pgp.fingerprint, pass)
-              setPassphraseNonce((n) => n + 1)
+              onRetryUnlock()
             }
           }}
         >

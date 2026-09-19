@@ -2,6 +2,7 @@ import { SMTPServer } from "smtp-server";
 import { lookupNip05 } from "./nip05.js";
 import { UserResolver } from "./user-resolver.js";
 import { publishMail } from "./nostr-publisher.js";
+import { offloadLargeAttachments } from "./inboundAttachments.js";
 import { keySigner } from "./protocol/key-signer.js";
 import { bytesToMessageString } from "./protocol/bytes.js";
 import { config } from "./config.js";
@@ -72,18 +73,37 @@ export async function handleMessage(
 
   const relays = await userResolver.getDmRelays(lookup.pubkey);
 
+  // `raw` is a Buffer (a Uint8Array) — convert to the byte-string
+  // representation, NOT text-decode it. Mail declares its own charset in
+  // Content-Type; decoding as UTF-8 here would corrupt any message that
+  // isn't UTF-8 (ISO-8859-1, Shift-JIS, ...) before the parser ever sees
+  // the declared charset. See docs/ARCHITECTURE.md §4.
+  let messageRaw = bytesToMessageString(raw);
+  let imetaTags: string[][] = [];
+  try {
+    // No-op for the common case (message already fits); only does real work
+    // — and only then resolves the recipient's Blossom servers — when the
+    // raw message is over the NIP-44 ceiling. See inboundAttachments.ts.
+    const servers = await userResolver.getBlossomServers(lookup.pubkey);
+    const offloaded = await offloadLargeAttachments(messageRaw, servers);
+    messageRaw = offloaded.raw;
+    imetaTags = offloaded.imetaTags;
+  } catch (error) {
+    // Offload failing must not turn into a silent, permanently-bouncing
+    // message — fall through with the original raw content. If it's still
+    // oversized, the NIP-44 encrypt below fails loudly (caught as a publish
+    // error, 451) rather than pretending nothing happened.
+    console.error("nostr-bridge: attachment offload failed:", (error as Error).message);
+  }
+
   let published: boolean;
   try {
     published = await publishMail({
-      // `raw` is a Buffer (a Uint8Array) — convert to the byte-string
-      // representation, NOT text-decode it. Mail declares its own charset
-      // in Content-Type; decoding as UTF-8 here would corrupt any message
-      // that isn't UTF-8 (ISO-8859-1, Shift-JIS, ...) before the parser
-      // ever sees the declared charset. See docs/ARCHITECTURE.md §4.
-      raw: bytesToMessageString(raw),
+      raw: messageRaw,
       recipientPubkey: lookup.pubkey,
       signer: bridgeSigner,
       relays,
+      imetaTags,
     });
   } catch (error) {
     console.error("nostr-bridge: publish threw:", (error as Error).message);

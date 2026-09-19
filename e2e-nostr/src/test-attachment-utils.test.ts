@@ -24,6 +24,12 @@ describe("parseImetaTags", () => {
       mimeType: "application/pdf",
       encryptionKey: "deadbeef",
       decryptionNonce: "cafebabe",
+      // Present because this legacy-format fixture happens to also carry an
+      // `x`/`size` tag — parseImetaTags now reads them unconditionally
+      // (drive-sdk format detection keys off `decryptionNonce`, not these).
+      blobHash: "abc123sha256",
+      unencryptedFileHash: undefined,
+      size: 4096,
     });
   });
 

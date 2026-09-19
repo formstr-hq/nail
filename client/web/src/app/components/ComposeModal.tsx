@@ -18,6 +18,8 @@ import type { Draft } from '@/app/lib/mail/draft'
 import { useContacts } from '@/app/hooks/useContacts'
 import { useComposerEncryption, noEncryptReason } from '@/app/hooks/compose/useComposerEncryption'
 import { useRecipientAutocomplete } from '@/app/hooks/compose/useRecipientAutocomplete'
+import { useComposerAttachments } from '@/app/hooks/compose/useComposerAttachments'
+import { AttachmentList } from '@/app/components/compose/AttachmentList'
 import { ownKeypairFor } from '@/app/lib/pgp/keyring'
 import { getSessionPassphrase, setSessionPassphrase } from '@/app/lib/pgp/session'
 import { ComposerMinimized, ComposerHeader, DiscardBanner } from '@/app/components/compose/ComposerChrome'
@@ -152,6 +154,8 @@ export function ComposeModal({
     toInputRef: toRef,
   })
 
+  const attachmentsState = useComposerAttachments()
+
   // A reply already knows its recipient, so the cursor belongs in the body.
   useEffect(() => {
     if (draft?.to) bodyRef.current?.focus()
@@ -263,7 +267,9 @@ export function ComposeModal({
           pgpKeys: settings.pgpKeys,
           pgpKeyring: settings.pgpKeyring,
         },
+        attachments: attachmentsState.attachments,
       })
+      attachmentsState.clear()
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -349,6 +355,14 @@ export function ComposeModal({
           onChange={(e) => setBody(e.target.value)}
           placeholder="Write your message"
           className="min-h-[8rem] flex-1 resize-none bg-transparent px-3.5 py-3 text-[13.5px] leading-relaxed text-foreground placeholder:text-subtle focus:outline-none"
+        />
+
+        <AttachmentList
+          attachments={attachmentsState.attachments}
+          notice={attachmentsState.notice}
+          onDismissNotice={attachmentsState.dismissNotice}
+          onAddFiles={attachmentsState.addFiles}
+          onRemove={attachmentsState.removeAttachment}
         />
 
         {error && (

@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { useMailStore } from '@/app/store/mail'
 import { useMailActions } from '@/app/hooks/useMailActions'
 import { useProfile } from '@/app/hooks/useProfile'
 import { useSenderIdentity } from '@/app/hooks/useSenderIdentity'
+import { usePgpMessage } from '@/app/hooks/usePgpMessage'
 import type { Draft } from '@/app/lib/mail/draft'
 import { replyDraft, replyAllDraft, forwardDraft } from '@/app/lib/mail/draft'
 import { SenderProofTrace } from '@/app/components/ui/SenderProof'
@@ -41,6 +43,14 @@ export function EmailView({ onCompose, selfAddresses, onBack }: EmailViewProps) 
   // off senderPubkey and not the possibly-spoofed header address.
   const senderProfile = useProfile(email?.senderPubkey ?? null)
 
+  // Owned here, not in MessageBody: this view also needs `pgp.attachments`
+  // (below) to merge into the attachment list it renders, and computing the
+  // hook in two places would decrypt every PGP message twice for no reason.
+  // `passphraseNonce` is bumped by MessageBody's Unlock button (via
+  // `onRetryUnlock`) to force a re-run once a passphrase is cached.
+  const [passphraseNonce, setPassphraseNonce] = useState(0)
+  const pgp = usePgpMessage(email, from.address, passphraseNonce)
+
   // Filing a mail from the reading pane removes it from the folder in view, so
   // return to the list rather than leaving a now-misfiled message open.
   const fileAway = (action: (id: string) => void) => () => {
@@ -67,6 +77,13 @@ export function EmailView({ onCompose, selfAddresses, onBack }: EmailViewProps) 
   })
 
   const flags = mailState[email.id]
+
+  // A genuinely PGP/MIME message has an empty email.attachments (the control
+  // + data parts were already excluded at decode time — see receive.ts's
+  // extractPgpMime), so this union is safe: nothing to double-count, and for
+  // a non-PGP message pgp.kind is 'none' so this is just email.attachments.
+  const allAttachments =
+    pgp.kind === 'decrypted' ? [...email.attachments, ...pgp.attachments] : email.attachments
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-surface-read">
@@ -120,16 +137,20 @@ export function EmailView({ onCompose, selfAddresses, onBack }: EmailViewProps) 
 
       <div className="flex-1 overflow-y-auto px-5 py-5 md:px-6">
         <div className="max-w-[68ch]">
-          <MessageBody email={email} senderAddress={from.address} />
+          <MessageBody
+            email={email}
+            pgp={pgp}
+            onRetryUnlock={() => setPassphraseNonce((n) => n + 1)}
+          />
         </div>
 
-        {email.attachments.length > 0 && (
+        {allAttachments.length > 0 && (
           <div className="flex flex-col gap-1.5 pt-6">
             <div className="eyebrow">
-              {email.attachments.length}{' '}
-              {email.attachments.length === 1 ? 'attachment' : 'attachments'}
+              {allAttachments.length}{' '}
+              {allAttachments.length === 1 ? 'attachment' : 'attachments'}
             </div>
-            {email.attachments.map((a, i) => (
+            {allAttachments.map((a, i) => (
               <AttachmentRow key={`${a.filename}-${i}`} attachment={a} />
             ))}
           </div>

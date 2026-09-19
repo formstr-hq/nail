@@ -1,31 +1,21 @@
+import { decryptAttachmentBlob, type ImetaAttachment } from '@protocol'
+import { resolveSharedFileAttachment } from './shareLinkResolve'
 import type { Attachment } from '@/app/types/mail'
 
 /**
  * Blossom-hosted attachments, fetched and decrypted client-side.
  *
- * Every input here comes from the sender: the URL, the filename, the key and
- * the nonce all arrive in an `imeta` tag on a message anyone may have written.
- * Each is validated before use rather than trusted.
+ * Every input here comes from the sender: the URL, filename, and key material
+ * all arrive in an `imeta` tag on a message anyone may have written. Each is
+ * validated before use rather than trusted.
  *
- * The scheme mirrors `nostr-bridge/src/blossom-client.ts` exactly —
- * AES-256-GCM, a 32-byte key, a 12-byte IV, and the 16-byte auth tag appended
- * to the ciphertext. Node's `createCipheriv` output and WebCrypto's AES-GCM
- * both use that layout, so the two sides interoperate without a shim.
+ * The actual decryption (both the current drive-sdk format and the legacy
+ * one-shot-AES-GCM format) lives in `@protocol`'s `attachmentUpload.ts` —
+ * shared with the bridge and with whatever sent the message, so there is
+ * exactly one implementation to keep in sync (AGENTS.md rule 2). This module
+ * owns only what's specific to being a browser reader: fetching the URL and
+ * turning network failures into messages a person can act on.
  */
-
-const KEY_BYTES = 32
-const IV_BYTES = 12
-/** AES-GCM cannot be authenticated with fewer bytes than its tag. */
-const MIN_BLOB_BYTES = 16
-
-function hexToBytes(hex: string, expected: number, label: string): Uint8Array<ArrayBuffer> {
-  if (!/^[0-9a-fA-F]*$/.test(hex) || hex.length !== expected * 2) {
-    throw new Error(`Attachment ${label} is malformed`)
-  }
-  const out = new Uint8Array(expected)
-  for (let i = 0; i < expected; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-  return out
-}
 
 /**
  * Only https, and only when the URL parses.
@@ -66,28 +56,6 @@ export function formatSize(bytes: number | undefined): string | null {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export async function decryptAttachment(
-  blob: Uint8Array,
-  keyHex: string,
-  nonceHex: string,
-): Promise<Uint8Array> {
-  if (blob.byteLength < MIN_BLOB_BYTES) {
-    throw new Error('Attachment is too short to be authentic')
-  }
-  const rawKey = hexToBytes(keyHex, KEY_BYTES, 'key')
-  const iv = hexToBytes(nonceHex, IV_BYTES, 'nonce')
-
-  const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt'])
-  try {
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, blob as unknown as ArrayBuffer)
-    return new Uint8Array(plain)
-  } catch {
-    // GCM authentication failed: the blob was altered, truncated, or the key
-    // does not belong to it. Never fall back to returning the raw bytes.
-    throw new Error('Attachment failed its integrity check and was not opened')
-  }
-}
-
 /**
  * The attachment's bytes, wherever they live.
  *
@@ -98,6 +66,13 @@ export async function decryptAttachment(
  */
 export async function resolveAttachment(attachment: Attachment): Promise<Uint8Array> {
   if (attachment.data) return attachment.data
+
+  // Seamless: a share-link attachment (see shareLinkResolve.ts) looks like
+  // any other attachment to the reader — the naddr lookup + decrypt happens
+  // here rather than showing them a raw attachments.txt to click through.
+  if (attachment.shareLinkTarget && attachment.shareLinkKey) {
+    return resolveSharedFileAttachment(attachment.shareLinkTarget, attachment.shareLinkKey)
+  }
 
   if (!attachment.blossomUrl) {
     throw new Error('This attachment has no contents and no link to fetch')
@@ -120,8 +95,18 @@ export async function resolveAttachment(attachment: Attachment): Promise<Uint8Ar
   }
   const blob = new Uint8Array(await res.arrayBuffer())
 
-  if (!attachment.blossomKey || !attachment.blossomNonce) return blob
-  return decryptAttachment(blob, attachment.blossomKey, attachment.blossomNonce)
+  if (!attachment.blossomKey) return blob
+  const imeta: ImetaAttachment = {
+    url: attachment.blossomUrl,
+    filename: attachment.filename,
+    mimeType: attachment.contentType,
+    encryptionKey: attachment.blossomKey,
+    decryptionNonce: attachment.blossomNonce,
+    blobHash: attachment.blossomBlobHash,
+    unencryptedFileHash: attachment.blossomFileHash,
+    size: attachment.size,
+  }
+  return decryptAttachmentBlob(blob, imeta)
 }
 
 /** Hand bytes to the user as a file — browser download on the web, the native

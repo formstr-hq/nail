@@ -14,6 +14,7 @@ import { Overlay } from '@/app/components/ui/Overlay'
 export type { SectionId } from '@/app/components/settings/sections'
 import { AddressesSection } from '@/app/components/settings/sections/AddressesSection'
 import { RelaysSection } from '@/app/components/settings/sections/RelaysSection'
+import { AttachmentsSection } from '@/app/components/settings/sections/AttachmentsSection'
 import { ComposingSection } from '@/app/components/settings/sections/ComposingSection'
 import { AppearanceSection } from '@/app/components/settings/sections/AppearanceSection'
 import { HelpSection } from '@/app/components/settings/sections/HelpSection'
@@ -236,6 +237,8 @@ export function SettingsModal({ onClose, initialSection, onBuyAddress }: Setting
               )}
 
               {section === 'relays' && <RelaysSection relays={relays} onChange={setRelays} />}
+
+              {section === 'attachments' && <AttachmentsSection />}
 
               {section === 'composing' && (
                 <ComposingSection signature={signature} onChange={setSignature} />

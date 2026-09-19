@@ -62,6 +62,13 @@ export function buildMailRumor(params: {
   deliverTo?: string[];
   /** The ephemeral key that will sign the outer wrap; see WRAP_KEY_TAG. */
   wrapSecret?: Uint8Array;
+  /** `imeta` tags for Blossom-hosted attachments (see
+   *  `attachments.ts#buildImetaTag`) — one per attachment too large to
+   *  inline. Omitted on the bridge-bound rumor for a legacy-recipient send,
+   *  which carries a share-link text attachment instead (see the plan's
+   *  "Legacy recipients" section) rather than an `imeta` tag no email
+   *  client would understand. */
+  imetaTags?: string[][];
 }): Rumor {
   return buildRumor({
     senderPubkey: params.senderPubkey,
@@ -71,6 +78,7 @@ export function buildMailRumor(params: {
     extraTags: [
       ...(params.deliverTo ?? []).map((address) => ["deliver", address]),
       ...(params.wrapSecret ? [[WRAP_KEY_TAG, bytesToHex(params.wrapSecret)]] : []),
+      ...(params.imetaTags ?? []),
     ],
   });
 }

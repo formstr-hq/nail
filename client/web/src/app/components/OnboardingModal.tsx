@@ -6,6 +6,7 @@ import { DEFAULT_RELAYS } from '@/app/lib/nostr/constants'
 import { isFreshSignup, clearFreshSignup } from '@/app/lib/freshSignup'
 import type { InboxStatus } from '@/app/hooks/useInbox'
 import { RelayManager } from '@/app/components/RelayManager'
+import { BlossomOnboardingStep } from '@/app/components/onboarding/BlossomOnboardingStep'
 import { Button } from '@/app/components/ui/Button'
 import { AlertIcon, BrandGlyph } from '@/app/components/ui/icons'
 import { Overlay } from '@/app/components/ui/Overlay'
@@ -43,6 +44,11 @@ type Phase = 'loading' | 'has-list' | 'no-list' | 'unreachable'
 export function OnboardingModal({ status }: { status: InboxStatus }) {
   const { account, active } = useAccountStore()
   const { save } = useSettingsStore()
+
+  // Once relay confirmation finishes, a second step asks about the
+  // Blossom attachment server before `onboardedAt` is stamped — see
+  // `finish` below.
+  const [step, setStep] = useState<'relays' | 'blossom'>('relays')
 
   const [relays, setRelays] = useState<string[]>(DEFAULT_RELAYS)
   // A key created on the landing (or our own login UI) provably has no list, so
@@ -115,7 +121,7 @@ export function OnboardingModal({ status }: { status: InboxStatus }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.pubkey, runId, knownNew])
 
-  async function finish(publish: boolean) {
+  async function finishRelays(publish: boolean) {
     if (!account || !active) {
       setError('Your session is locked — sign in again.')
       return
@@ -124,15 +130,22 @@ export function OnboardingModal({ status }: { status: InboxStatus }) {
     setError('')
     try {
       if (publish) await publishDmRelays(relays, account.pubkey, active)
-      // Stamping onboardedAt flips the gate in App and unmounts this screen.
-      // A patch, not a full snapshot: a concurrent settings edit must survive.
-      await save({ onboardedAt: Date.now() }, account.pubkey, active)
-      clearFreshSignup()
+      // Relays are confirmed; the Blossom step is next, not onboardedAt yet —
+      // see finishOnboarding below.
+      setStep('blossom')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
+  }
+
+  async function finishOnboarding() {
+    if (!account || !active) return
+    // Stamping onboardedAt flips the gate in App and unmounts this screen.
+    // A patch, not a full snapshot: a concurrent settings edit must survive.
+    await save({ onboardedAt: Date.now() }, account.pubkey, active)
+    clearFreshSignup()
   }
 
   const canConfirm =
@@ -150,6 +163,15 @@ export function OnboardingModal({ status }: { status: InboxStatus }) {
         : phase === 'unreachable'
           ? "We couldn't reach any relay to check your setup after a few tries. Changing relays now could overwrite an existing list, so let's try again in a moment."
           : 'Checking your current relays…'
+
+  if (step === 'blossom') {
+    if (!account || !active) return null
+    return (
+      <Overlay height="dialog" align="bottom-sheet" safe="bottom" className="bg-foreground/40 backdrop-blur-sm">
+        <BlossomOnboardingStep pubkey={account.pubkey} active={active} onDone={finishOnboarding} />
+      </Overlay>
+    )
+  }
 
   return (
     <Overlay height="dialog" align="bottom-sheet" safe="bottom" className="bg-foreground/40 backdrop-blur-sm">
@@ -210,7 +232,7 @@ export function OnboardingModal({ status }: { status: InboxStatus }) {
             {phase === 'has-list' ? (
               <button
                 type="button"
-                onClick={() => finish(false)}
+                onClick={() => finishRelays(false)}
                 disabled={busy}
                 className="text-[12px] text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
               >
@@ -219,7 +241,7 @@ export function OnboardingModal({ status }: { status: InboxStatus }) {
             ) : (
               <span />
             )}
-            <Button variant="primary" onClick={() => finish(true)} disabled={!canConfirm}>
+            <Button variant="primary" onClick={() => finishRelays(true)} disabled={!canConfirm}>
               {busy ? 'Saving…' : 'Confirm relays'}
             </Button>
           </div>

@@ -21,14 +21,23 @@ export async function createAccount(page: Page, passphrase = 'e2e-pass-phrase') 
 }
 
 /**
- * Complete the one-time relay onboarding a fresh account always sees. A newly
- * created key is known to have no relay list, so it gets the one-click
- * "Confirm relays" (no Skip) — which publishes the recommended set to the local
- * mock relay and dismisses the screen.
+ * Complete the one-time onboarding a fresh account always sees: relay
+ * confirmation, then the Blossom attachment-server step. A newly created key
+ * is known to have no relay list, so relay confirmation is the one-click
+ * "Confirm relays" (no Skip) — which publishes the recommended set to the
+ * local mock relay. The Blossom step follows immediately (before
+ * `onboardedAt` is stamped — see OnboardingModal.tsx); e2e skips it rather
+ * than exercising the real network test-upload round trip, which
+ * `BlossomServerSetup.test.tsx` already covers directly.
  */
 export async function completeOnboarding(page: Page) {
   const confirm = page.getByRole('button', { name: /confirm relays/i })
   await expect(confirm).toBeVisible()
   await confirm.click()
   await expect(confirm).toBeHidden()
+
+  const skipBlossom = page.getByRole('button', { name: /skip for now/i })
+  await expect(skipBlossom).toBeVisible()
+  await skipBlossom.click()
+  await expect(skipBlossom).toBeHidden()
 }

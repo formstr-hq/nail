@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useSettingsStore } from '@/app/store/settings'
-import type { Email } from '@/app/types/mail'
+import type { Attachment, Email } from '@/app/types/mail'
 import {
   isPgpMessage,
   parsePgpMessage,
@@ -12,6 +12,8 @@ import {
 import { keyForAddress, keyringKey, ownPrivateKeysFor } from '@/app/lib/pgp/keyring'
 import { getSessionPassphrase } from '@/app/lib/pgp/session'
 import { parseRfc2822 } from '@/app/lib/mail/rfc2822'
+import { inlineAttachments } from '@/app/lib/mail/receive'
+import { ATTACHMENTS_TXT_FILENAME, parseAttachmentsTxt } from '@/app/lib/mail/attachmentsTxt'
 
 /**
  * The PGP state of the message on screen.
@@ -19,8 +21,11 @@ import { parseRfc2822 } from '@/app/lib/mail/rfc2822'
  *  - `none`      — not a PGP message; render the plaintext body as usual.
  *  - `decrypted` — we held the key and read it; `text` (and `html`, if the
  *                  plaintext turned out to itself be a MIME entity — see
- *                  `unwrapMimeEnvelope` below) is the message and `signature`
- *                  is the honest verdict (see openpgp.ts).
+ *                  `unwrapMimeEnvelope` below) is the message, `attachments`
+ *                  is whatever that MIME entity carried (real files and/or
+ *                  seamlessly-resolved share-link entries — see
+ *                  `unwrapMimeEnvelope`), and `signature` is the honest
+ *                  verdict (see openpgp.ts).
  *  - `locked`    — a PGP message encrypted to one of our alias keys, but that
  *                  key is passphrase-protected and not yet unlocked. Carries the
  *                  fingerprint so the Unlock prompt caches against the right key,
@@ -34,7 +39,7 @@ import { parseRfc2822 } from '@/app/lib/mail/rfc2822'
  */
 export type PgpMessageState =
   | { kind: 'none' }
-  | { kind: 'decrypted'; text: string; html?: string; signature: SignatureState }
+  | { kind: 'decrypted'; text: string; html?: string; attachments: Attachment[]; signature: SignatureState }
   | { kind: 'locked'; fingerprint: string; address?: string; wrongPassphrase?: boolean }
   | { kind: 'no-key' }
   | { kind: 'error'; reason: string }
@@ -282,18 +287,51 @@ function extractArmoredMessage(body: string): string {
  * all — decrypting hands back another full MIME entity (`Content-Type:
  * multipart/...`, boundaries, `Content-Transfer-Encoding`), not prose to
  * display as-is. Proton in particular sends this way for automatic external
- * PGP. Detect that shape and parse it exactly like the outer message (see
- * receive.ts), so the reader sees the actual text/html instead of raw MIME
- * source. A plain inline-PGP message (just written text) never starts with a
- * header line, so it passes through unchanged.
+ * PGP, and `lib/mail/send.ts`'s own outbound PGP path does too now (see
+ * `buildMimeBody`). Detect that shape and parse it exactly like the outer
+ * message (see receive.ts), so the reader sees the actual text/html/
+ * attachments instead of raw MIME source. A plain inline-PGP message (just
+ * written text) never starts with a header line, so it passes through
+ * unchanged.
+ *
+ * Real file attachments come back as ordinary attachments (`inlineAttachments`
+ * — the same mapper the outer, unencrypted receive path uses, so there is one
+ * implementation of "MIME attachment → Attachment"). A part named
+ * `attachments.txt` is special-cased: that's `composeAttachments.ts`'s
+ * share-link list for attachments that went to Blossom rather than inline, and
+ * per instruction the reader should never see it as a literal text file to
+ * open — it's parsed into ordinary-looking `Attachment` entries instead
+ * (`shareLinkTarget`/`shareLinkKey`, resolved transparently by
+ * `resolveAttachment` on download) and excluded from the real-attachment list.
  */
-async function unwrapMimeEnvelope(text: string): Promise<{ text: string; html?: string }> {
-  if (!/^\s*content-type\s*:/i.test(text)) return { text }
+async function unwrapMimeEnvelope(
+  text: string,
+): Promise<{ text: string; html?: string; attachments: Attachment[] }> {
+  if (!/^\s*content-type\s*:/i.test(text)) return { text, attachments: [] }
   try {
     const inner = await parseRfc2822(new TextEncoder().encode(text))
-    return { text: inner.text ?? text, html: inner.html ?? undefined }
+    const shareLinkFile = inner.attachments?.find((a) => a.filename === ATTACHMENTS_TXT_FILENAME)
+    const realAttachments = inlineAttachments(
+      inner.attachments?.filter((a) => a !== shareLinkFile),
+    )
+    const shareLinkAttachments = shareLinkFile
+      ? parseAttachmentsTxt(
+          typeof shareLinkFile.content === 'string'
+            ? shareLinkFile.content
+            : new TextDecoder().decode(
+                shareLinkFile.content instanceof Uint8Array
+                  ? shareLinkFile.content
+                  : new Uint8Array(shareLinkFile.content),
+              ),
+        )
+      : []
+    return {
+      text: inner.text ?? text,
+      html: inner.html ?? undefined,
+      attachments: [...realAttachments, ...shareLinkAttachments],
+    }
   } catch {
     // Looked MIME-shaped but didn't parse — fall back to the raw decrypted text.
-    return { text }
+    return { text, attachments: [] }
   }
 }

@@ -1,3 +1,5 @@
+import type { ShareLinkTarget } from '@/app/lib/mail/shareLink'
+
 export interface MailAddress {
   name?: string
   address: string
@@ -6,15 +8,33 @@ export interface MailAddress {
 export interface Attachment {
   filename: string
   contentType: string
-  /** Undefined for Blossom-hosted files, whose size is unknown until fetched. */
+  /** Known for inline attachments and drive-sdk-format hosted ones (carried
+   *  in `imeta`). Undefined for the legacy hosted format and for files
+   *  hosted unencrypted, whose size isn't known until fetched. */
   size?: number
   // Inline MIME part: the bytes travelled inside the message itself.
   data?: Uint8Array
-  // Blossom-hosted: fetched on demand. Key and nonce are absent when the
-  // sender hosted the file unencrypted, which `imeta` permits.
+  // Blossom-hosted: fetched on demand. Key is absent when the sender hosted
+  // the file unencrypted, which `imeta` permits.
   blossomUrl?: string
   blossomKey?: string
+  // Legacy one-shot-AES-GCM format only (see attachmentUpload.ts). Absent on
+  // the current drive-sdk format and on unencrypted hosting.
   blossomNonce?: string
+  // Drive-sdk format only — required alongside blossomKey/size to decrypt
+  // via decryptAttachmentBlob. Absent on the legacy format and on
+  // unencrypted hosting.
+  blossomBlobHash?: string
+  blossomFileHash?: string
+  // Share-link-based (see lib/mail/shareLink.ts): a naddr-addressed drive-sdk
+  // "shared-file" event, plus its decryption key. Resolved transparently by
+  // resolveAttachment — the reader never sees this as a distinct kind of
+  // attachment, just one that takes a relay round trip before its bytes are
+  // available. Produced when decrypting a PGP mail whose sender used the
+  // attachments.txt route (see usePgpMessage.ts's unwrapMimeEnvelope) rather
+  // than parsed directly off any rumor tag.
+  shareLinkTarget?: ShareLinkTarget
+  shareLinkKey?: string
 }
 
 /**

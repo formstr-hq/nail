@@ -1,14 +1,18 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createCipheriv, randomBytes } from 'node:crypto'
-import { decryptAttachment, resolveAttachment, safeFilename, formatSize } from './attachments'
+import { encryptFile } from '@formstr/drive-sdk'
+import { resolveAttachment, safeFilename, formatSize } from './attachments'
 
 /**
- * Encrypt exactly the way `nostr-bridge/src/blossom-client.ts` does, using
- * Node crypto rather than the code under test. If the client's WebCrypto path
- * can read this, the two sides genuinely interoperate — a helper that shared
- * the client's own implementation would prove nothing.
+ * Encrypt exactly the way the bridge's legacy format does, using Node crypto
+ * rather than the shared `@protocol` decrypt under test. Proves real
+ * interop rather than a helper that shares an implementation with the code
+ * being exercised. The current (drive-sdk) format's round trip is already
+ * covered in `nostr-bridge/src/protocol/attachmentUpload.test.ts` — these
+ * tests only need to prove `resolveAttachment` wires fetch + decrypt
+ * together correctly, for both formats and for hosting-in-the-clear.
  */
-function bridgeEncrypt(plaintext: Buffer) {
+function legacyEncrypt(plaintext: Buffer) {
   const key = randomBytes(32)
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
@@ -17,69 +21,6 @@ function bridgeEncrypt(plaintext: Buffer) {
 }
 
 afterEach(() => vi.unstubAllGlobals())
-
-describe('decryptAttachment', () => {
-  it('reads a blob the bridge encrypted', async () => {
-    const plaintext = Buffer.from('relay-trace: seal ok\nrumor ok\n', 'utf8')
-    const { ciphertext, keyHex, nonceHex } = bridgeEncrypt(plaintext)
-
-    const out = await decryptAttachment(new Uint8Array(ciphertext), keyHex, nonceHex)
-    expect(Buffer.from(out).toString('utf8')).toBe(plaintext.toString('utf8'))
-  })
-
-  it('round-trips bytes that are not valid UTF-8', async () => {
-    const plaintext = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x7f, 0x01])
-    const { ciphertext, keyHex, nonceHex } = bridgeEncrypt(plaintext)
-
-    const out = await decryptAttachment(new Uint8Array(ciphertext), keyHex, nonceHex)
-    expect(Buffer.from(out).equals(plaintext)).toBe(true)
-  })
-
-  // The auth tag is the whole point of GCM: a tampered blob must fail loudly,
-  // never decrypt to garbage that then gets written to disk.
-  it('refuses a blob whose ciphertext was altered', async () => {
-    const { ciphertext, keyHex, nonceHex } = bridgeEncrypt(Buffer.from('invoice', 'utf8'))
-    ciphertext[0] ^= 0xff
-
-    await expect(decryptAttachment(new Uint8Array(ciphertext), keyHex, nonceHex)).rejects.toThrow(
-      /integrity/i,
-    )
-  })
-
-  it('refuses a blob whose auth tag was altered', async () => {
-    const { ciphertext, keyHex, nonceHex } = bridgeEncrypt(Buffer.from('invoice', 'utf8'))
-    ciphertext[ciphertext.length - 1] ^= 0xff
-
-    await expect(decryptAttachment(new Uint8Array(ciphertext), keyHex, nonceHex)).rejects.toThrow(
-      /integrity/i,
-    )
-  })
-
-  it('refuses the wrong key', async () => {
-    const { ciphertext, nonceHex } = bridgeEncrypt(Buffer.from('invoice', 'utf8'))
-    const wrong = randomBytes(32).toString('hex')
-
-    await expect(decryptAttachment(new Uint8Array(ciphertext), wrong, nonceHex)).rejects.toThrow(
-      /integrity/i,
-    )
-  })
-
-  it.each([
-    ['too short', 'ab'],
-    ['not hex', 'z'.repeat(64)],
-    ['empty', ''],
-  ])('rejects a malformed key (%s)', async (_label, keyHex) => {
-    const { ciphertext, nonceHex } = bridgeEncrypt(Buffer.from('x', 'utf8'))
-    await expect(decryptAttachment(new Uint8Array(ciphertext), keyHex, nonceHex)).rejects.toThrow(
-      /malformed/i,
-    )
-  })
-
-  it('rejects a blob shorter than the auth tag', async () => {
-    const { keyHex, nonceHex } = bridgeEncrypt(Buffer.from('x', 'utf8'))
-    await expect(decryptAttachment(new Uint8Array(4), keyHex, nonceHex)).rejects.toThrow(/short/i)
-  })
-})
 
 describe('resolveAttachment', () => {
   const base = { filename: 'f.bin', contentType: 'application/octet-stream' }
@@ -93,9 +34,28 @@ describe('resolveAttachment', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('fetches and decrypts a hosted attachment', async () => {
+  it('fetches and decrypts a hosted attachment in the current (drive-sdk) format', async () => {
+    const plaintext = new TextEncoder().encode('hosted payload')
+    const encrypted = await encryptFile(plaintext)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array(encrypted.bytes))),
+    )
+
+    const out = await resolveAttachment({
+      ...base,
+      blossomUrl: 'https://blossom.example/blob',
+      blossomKey: encrypted.encryptionKey,
+      blossomBlobHash: encrypted.blobHash,
+      blossomFileHash: encrypted.unencryptedFileHash,
+      size: encrypted.size,
+    })
+    expect(new TextDecoder().decode(out)).toBe('hosted payload')
+  })
+
+  it('fetches and decrypts a hosted attachment in the legacy format', async () => {
     const plaintext = Buffer.from('hosted payload', 'utf8')
-    const { ciphertext, keyHex, nonceHex } = bridgeEncrypt(plaintext)
+    const { ciphertext, keyHex, nonceHex } = legacyEncrypt(plaintext)
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(new Uint8Array(ciphertext))),

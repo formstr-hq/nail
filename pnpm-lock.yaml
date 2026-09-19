@@ -48,6 +48,9 @@ importers:
       '@fontsource/ibm-plex-mono':
         specifier: ^5.3.0
         version: 5.3.0
+      '@formstr/drive-sdk':
+        specifier: ^0.1.0
+        version: 0.1.0(typescript@5.9.3)
       '@formstr/local-relay':
         specifier: ^0.6.2
         version: 0.6.2(typescript@5.9.3)
@@ -486,6 +489,9 @@ packages:
   '@fontsource/ibm-plex-mono@5.3.0':
     resolution: {integrity: sha512-eTgnZjZEGk1QtD3ZstF+Vclo2HLAni8YMy34/DxllwZvyz1lR/1RF/xTiAquOBO7MvqBx8D2Ig2WCPMVfdZu7Q==}
 
+  '@formstr/drive-sdk@0.1.0':
+    resolution: {integrity: sha512-kktphwkk0dRNmPOzw2XdquzNAX6CNzQGHl+FwKbXpJ3MbUdMWAhOMcL3xRptT6FhLeEmy1AC7mee2L0Z22hfeg==}
+
   '@formstr/local-relay@0.6.2':
     resolution: {integrity: sha512-KEBSLMOAFO52CdBNPTvQ5Zt+ZrFM8aug1dOVdt7mfWPEkpdI+IpQc0XoZ9krhNqNMvEsP69Dk75I51pj5+B4KQ==}
 
@@ -742,6 +748,9 @@ packages:
 
   '@scure/bip39@2.0.1':
     resolution: {integrity: sha512-PsxdFj/d2AcJcZDX1FXN3dDgitDDTmwf78rKZq1a6c1P1Nan1X/Sxc7667zU3U+AN60g7SxxP0YCVw2H/hBycg==}
+
+  '@sinclair/typebox@0.34.52':
+    resolution: {integrity: sha512-XiMQh7qqVlxZzcVD+kkGMNGMzcTrDMLWI7S4x7z1MkCkbDPrekpZXEUK0eZqZFMuHQg2a2DZOcDIh9o5v3Gonw==}
 
   '@tailwindcss/node@4.3.3':
     resolution: {integrity: sha512-/T8IKEsf9VTU6tLjgC7+sv2mOPtQxzE2jMw7u4Tt40Tx+QSZxpzh95/H6cMKoja9XuW7iMdLJYBB0o9G1CaAgg==}
@@ -2812,6 +2821,13 @@ snapshots:
 
   '@fontsource/ibm-plex-mono@5.3.0': {}
 
+  '@formstr/drive-sdk@0.1.0(typescript@5.9.3)':
+    dependencies:
+      '@sinclair/typebox': 0.34.52
+      nostr-tools: 2.25.2(typescript@5.9.3)
+    transitivePeerDependencies:
+      - typescript
+
   '@formstr/local-relay@0.6.2(typescript@5.9.3)':
     dependencies:
       nostr-tools: 2.25.2(typescript@5.9.3)
@@ -3046,6 +3062,8 @@ snapshots:
     dependencies:
       '@noble/hashes': 2.0.1
       '@scure/base': 2.0.0
+
+  '@sinclair/typebox@0.34.52': {}
 
   '@tailwindcss/node@4.3.3':
     dependencies:

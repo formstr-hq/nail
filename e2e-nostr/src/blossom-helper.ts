@@ -8,7 +8,14 @@ export interface UploadedAttachment {
   decryptionNonce: string;
 }
 
-/** Mirrors nostr-bridge/src/blossom-client.ts's upload path, standalone for the outbound E2E test. */
+/**
+ * Standalone, hand-rolled upload matching the LEGACY (pre-drive-sdk) wire
+ * format — the one `decryptAttachmentBlob` in
+ * `nostr-bridge/src/protocol/attachmentUpload.ts` still decrypts for
+ * backward compatibility. Kept deliberately independent of that module: it
+ * exists to prove old-format mail already on relays stays readable, so it
+ * must not share an implementation with the code under test.
+ */
 export async function uploadEncryptedTestAttachment(
   plaintext: Buffer,
   blossomServerUrl: string,
