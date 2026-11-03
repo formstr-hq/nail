@@ -7,11 +7,18 @@ interface BrowserPlugin {
   open(options: { url: string }): Promise<void>
   close?(): Promise<void>
 }
+interface ListenerHandle {
+  remove(): void | Promise<void>
+}
 interface AppPlugin {
+  /**
+   * The native bridge's injected stub returns the handle directly; the
+   * @capacitor/core proxy returns a promise for it. Both are in use.
+   */
   addListener(
     event: 'appUrlOpen',
     handler: (e: { url: string }) => void,
-  ): Promise<{ remove: () => Promise<void> }>
+  ): ListenerHandle | Promise<ListenerHandle>
 }
 interface CapacitorGlobal {
   isNativePlatform?: () => boolean
@@ -42,18 +49,32 @@ export function onCheckoutReturn(onReturn: () => void): () => void {
   const plugins = cap()?.isNativePlatform?.() ? cap()?.Plugins : undefined
   const app = plugins?.App
   if (!app) return () => {}
-  let remove: (() => Promise<void>) | undefined
+  let remove: (() => void | Promise<void>) | undefined
   let disposed = false
-  void app
-    .addListener('appUrlOpen', (event) => {
+  const attach = (handle: ListenerHandle | null | undefined) => {
+    const cleanup = handle?.remove
+    if (!cleanup) return
+    if (disposed) void cleanup()
+    else remove = cleanup
+  }
+  // A listener that cannot be registered must not crash the app: polling still
+  // settles the order, it just cannot wake the poll on the deep-link return.
+  let registered: ListenerHandle | Promise<ListenerHandle>
+  try {
+    registered = app.addListener('appUrlOpen', (event) => {
       if (!event.url.startsWith(NATIVE_RETURN_URL)) return
       void plugins?.Browser?.close?.()
       onReturn()
     })
-    .then((handle) => {
-      if (disposed) void handle.remove()
-      else remove = handle.remove
-    })
+  } catch {
+    return () => {}
+  }
+  const maybePromise = registered as Promise<ListenerHandle> | null | undefined
+  if (maybePromise && typeof maybePromise.then === 'function') {
+    void maybePromise.then(attach).catch(() => {})
+  } else {
+    attach(registered as ListenerHandle | null | undefined)
+  }
   return () => {
     disposed = true
     void remove?.()
