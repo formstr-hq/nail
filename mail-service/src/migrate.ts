@@ -1,0 +1,32 @@
+import type { Knex } from "knex";
+import { createDb } from "./db.js";
+import * as m001 from "./migrations/001_addresses.js";
+
+/**
+ * Migrations are imported, not discovered on disk: the service runs as ESM
+ * under tsx in dev and as compiled JS in the image, and an explicit list
+ * behaves the same in both. New migrations are appended here.
+ */
+const migrations: Record<string, { up(k: Knex): Promise<void>; down(k: Knex): Promise<void> }> = {
+  "001_addresses": m001,
+};
+
+export const migrationSource: Knex.MigrationSource<string> = {
+  getMigrations: async () => Object.keys(migrations),
+  getMigrationName: (name) => name,
+  getMigration: async (name) => migrations[name],
+};
+
+export async function migrateLatest(db: Knex): Promise<void> {
+  await db.migrate.latest({ migrationSource });
+}
+
+// `pnpm migrate` / `pnpm migrate down`
+if (import.meta.url === `file://${process.argv[1]}`) {
+  if (!process.env.DATABASE_URL) throw new Error("Missing required env var: DATABASE_URL");
+  const db = createDb(process.env.DATABASE_URL);
+  const direction = process.argv[2] === "down" ? "rollback" : "latest";
+  await db.migrate[direction]({ migrationSource });
+  console.log(`mail-service: migrations ${direction} done`);
+  await db.destroy();
+}

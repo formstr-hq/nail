@@ -1,0 +1,79 @@
+import express from "express";
+import type { Knex } from "knex";
+import type { Config } from "./config.js";
+import { activeDomains, resolveAddress, resolveOnAnyDomain } from "./repo.js";
+import { parseAddress, single, wellKnownNames } from "./resolve.js";
+
+/**
+ * Public read surface, wire-compatible with the backend routes it will take
+ * over — same paths, status codes and bodies:
+ *
+ *   GET /.well-known/nostr.json?name=   (behind nginx, which sets X-Forwarded-Host)
+ *   GET /api/nip-05?name=               (the path nginx proxies the well-known to)
+ *   GET /api/nip-05/resolve?address=    (bridge + client fallback for workspace domains)
+ *   GET /api/domains/resolve?address=   (same handler, second mount)
+ *   GET /api/domains/managed            (bridge socketmap directory)
+ *
+ * Nothing reads from here yet; pointing the bridge or nginx at it is a
+ * deployment change, made once its answers are shown to match.
+ */
+export function createApp(db: Knex, config: Config): express.Express {
+  const app = express();
+
+  app.get("/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  const wellKnown: express.RequestHandler = async (req, res) => {
+    try {
+      const name = single(req.query.name);
+      if (!name) return res.status(400).json({ error: "Query parameter 'name' is required" });
+
+      const forwardedHost = single(req.headers["x-forwarded-host"]);
+      const domain = forwardedHost?.split(",")[0].trim().toLowerCase();
+      const resolved = domain
+        ? await resolveAddress(db, name.toLowerCase(), domain)
+        : await resolveOnAnyDomain(db, name.toLowerCase());
+
+      res.json({ names: wellKnownNames(name, resolved?.pubkey ?? null, config.adminPubkey) });
+    } catch (error) {
+      console.error("mail-service: well-known failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+  app.get("/.well-known/nostr.json", wellKnown);
+  app.get("/api/nip-05", wellKnown);
+
+  const resolve: express.RequestHandler = async (req, res) => {
+    try {
+      const address = single(req.query.address)?.trim();
+      const parts = address ? parseAddress(address) : null;
+      if (!parts) return res.status(400).json({ error: "Query parameter 'address' is required" });
+
+      const resolved = await resolveAddress(db, parts.localPart, parts.domain);
+      if (!resolved) return res.status(404).json({ error: "Address not found" });
+      res.json({ pubkey: resolved.pubkey, address: `${resolved.localPart}@${resolved.domain}` });
+    } catch (error) {
+      console.error("mail-service: resolve failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+  app.get("/api/nip-05/resolve", resolve);
+  app.get("/api/domains/resolve", resolve);
+
+  app.get("/api/domains/managed", async (req, res) => {
+    try {
+      if (config.directoryKey && req.headers.authorization !== `Bearer ${config.directoryKey}`) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      res.json({ domains: await activeDomains(db) });
+    } catch (error) {
+      console.error("mail-service: directory failed:", error);
+      // Never an empty list on failure: the bridge would read it as "nothing
+      // is managed" and bounce tenant mail. A 500 makes it defer instead.
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  return app;
+}

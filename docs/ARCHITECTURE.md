@@ -38,6 +38,7 @@ correspondents structurally impossible.
 | `client/web/` | Browser (React, Vite) | The frontend: landing (prerendered at `/`) + webmail UI at `/mails`. Holds the user's key via `@formstr/signer`. |
 | `nostr-bridge/` | Node, sidecar to mailcow | Translates between SMTP and Nostr. The only trusted component. |
 | `e2e-nostr/` | Vitest | End-to-end suite against a mock relay and a real mailcow. |
+| `mail-service/` | Node + its own Postgres | Mailstr's address directory, taking NIP-05 ownership over from the formstr API so mail does not depend on it. Serves the same read endpoints (well-known, resolve, managed domains). **Not in the mail path yet**: nothing points at it until its answers match the API's. |
 | formstr API | External (`api.formstr.app`) | Name purchase and ownership lookup. NIP-98 authed. **Not in the mail path.** |
 | NIP-05 record | External (`mailstr.app/.well-known/nostr.json`) | Public name→pubkey map. **In the mail path.** |
 
