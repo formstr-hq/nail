@@ -1,6 +1,7 @@
 import type { Knex } from "knex";
 import { createDb } from "./db.js";
 import * as m001 from "./migrations/001_addresses.js";
+import * as m002 from "./migrations/002_legacy_import.js";
 
 /**
  * Migrations are imported, not discovered on disk: the service runs as ESM
@@ -9,6 +10,7 @@ import * as m001 from "./migrations/001_addresses.js";
  */
 const migrations: Record<string, { up(k: Knex): Promise<void>; down(k: Knex): Promise<void> }> = {
   "001_addresses": m001,
+  "002_legacy_import": m002,
 };
 
 export const migrationSource: Knex.MigrationSource<string> = {

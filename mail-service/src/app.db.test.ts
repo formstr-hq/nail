@@ -76,6 +76,35 @@ suite("read endpoints (real Postgres)", () => {
     await db?.destroy();
   });
 
+  // Until an import has succeeded the tables are empty; answering "not found"
+  // would make the bridge bounce every message, so everything answers 503.
+  describe("before the directory has been loaded", () => {
+    it("answers 503 to every lookup, and /health is unhealthy", async () => {
+      const host = { "x-forwarded-host": "mailstr.app" };
+      for (const path of [
+        "/.well-known/nostr.json?name=alice",
+        "/api/nip-05?name=alice",
+        "/api/nip-05/resolve?address=alice@mailstr.app",
+        "/api/domains/resolve?address=alice@mailstr.app",
+        "/api/domains/managed",
+      ]) {
+        expect(await get(path, host)).toEqual({ status: 503, body: { error: "Directory not loaded yet" } });
+      }
+      expect(await get("/health")).toEqual({ status: 503, body: { ok: false, ready: false } });
+    });
+
+    it("stays unloaded after a failed import", async () => {
+      await db("import_runs").insert({ status: "failed", error: "boom" });
+      expect((await get("/api/nip-05/resolve?address=alice@mailstr.app")).status).toBe(503);
+    });
+
+    it("serves once an import has succeeded", async () => {
+      await db("import_runs").insert({ status: "ok" });
+      expect(await get("/health")).toEqual({ status: 200, body: { ok: true, ready: true } });
+      expect((await get("/api/nip-05/resolve?address=alice@mailstr.app")).status).toBe(200);
+    });
+  });
+
   describe("well-known", () => {
     const host = { "x-forwarded-host": "mailstr.app" };
 

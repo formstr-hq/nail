@@ -36,8 +36,9 @@ export async function up(knex: Knex): Promise<void> {
     t.increments("id").primary();
     t.text("local_part").notNullable();
     t.text("domain").notNullable();
-    // Null for platform domains, which have no workspace row.
-    t.integer("domain_id").references("id").inTable("domains").onDelete("RESTRICT");
+    // Null for platform domains, which have no workspace row — and for the
+    // (revoked) addresses of a workspace domain that has since been deleted.
+    t.integer("domain_id").references("id").inTable("domains").onDelete("SET NULL");
     t.text("status").notNullable().defaultTo("active");
     t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
     t.timestamp("updated_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());

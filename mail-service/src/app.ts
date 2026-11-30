@@ -2,6 +2,7 @@ import express from "express";
 import type { Knex } from "knex";
 import type { Config } from "./config.js";
 import { activeDomains, resolveAddress, resolveOnAnyDomain } from "./repo.js";
+import { readiness } from "./ready.js";
 import { parseAddress, single, wellKnownNames } from "./resolve.js";
 
 /**
@@ -16,13 +17,34 @@ import { parseAddress, single, wellKnownNames } from "./resolve.js";
  *
  * Nothing reads from here yet; pointing the bridge or nginx at it is a
  * deployment change, made once its answers are shown to match.
+ *
+ * Until the directory has been loaded by a successful import, every lookup
+ * answers 503 and /health is unhealthy (see ready.ts): an empty directory
+ * must make callers retry, never tell them an address does not exist.
  */
 export function createApp(db: Knex, config: Config): express.Express {
   const app = express();
+  const isReady = readiness(db);
 
-  app.get("/health", (_req, res) => {
-    res.json({ ok: true });
+  app.get("/health", async (_req, res) => {
+    try {
+      const ready = await isReady();
+      res.status(ready ? 200 : 503).json({ ok: ready, ready });
+    } catch {
+      res.status(503).json({ ok: false, ready: false });
+    }
   });
+
+  // Every lookup below waits for the directory to be loaded.
+  const requireReady: express.RequestHandler = async (_req, res, next) => {
+    try {
+      if (await isReady()) return next();
+      res.status(503).json({ error: "Directory not loaded yet" });
+    } catch (error) {
+      console.error("mail-service: readiness check failed:", error);
+      res.status(503).json({ error: "Directory unavailable" });
+    }
+  };
 
   const wellKnown: express.RequestHandler = async (req, res) => {
     try {
@@ -41,8 +63,8 @@ export function createApp(db: Knex, config: Config): express.Express {
       res.status(500).json({ error: "Internal server error" });
     }
   };
-  app.get("/.well-known/nostr.json", wellKnown);
-  app.get("/api/nip-05", wellKnown);
+  app.get("/.well-known/nostr.json", requireReady, wellKnown);
+  app.get("/api/nip-05", requireReady, wellKnown);
 
   const resolve: express.RequestHandler = async (req, res) => {
     try {
@@ -58,10 +80,10 @@ export function createApp(db: Knex, config: Config): express.Express {
       res.status(500).json({ error: "Internal server error" });
     }
   };
-  app.get("/api/nip-05/resolve", resolve);
-  app.get("/api/domains/resolve", resolve);
+  app.get("/api/nip-05/resolve", requireReady, resolve);
+  app.get("/api/domains/resolve", requireReady, resolve);
 
-  app.get("/api/domains/managed", async (req, res) => {
+  app.get("/api/domains/managed", requireReady, async (req, res) => {
     try {
       if (config.directoryKey && req.headers.authorization !== `Bearer ${config.directoryKey}`) {
         return res.status(401).json({ error: "Unauthorized" });
