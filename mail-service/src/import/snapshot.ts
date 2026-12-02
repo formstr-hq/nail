@@ -57,10 +57,27 @@ export async function readLegacySnapshot(legacy: Knex): Promise<LegacySnapshot> 
             "created_at",
           ),
         seatPools: await readSeatPools(trx),
+        admins: await readAdmins(trx),
       };
     },
     { readOnly: true },
   );
+}
+
+/** The backend's operators: `users.role = 'admin'`. */
+async function readAdmins(trx: Knex.Transaction): Promise<string[]> {
+  try {
+    const rows: Array<{ pubkey: string }> = await trx("users").where({ role: "admin" }).select("pubkey");
+    return rows.map((r) => r.pubkey);
+  } catch (error) {
+    if ((error as { code?: string }).code === "42501") {
+      throw new Error(
+        "the import's database role cannot read the backend's operators. Grant: " +
+          "`grant select (pubkey, role) on users to mailsvc_reader;`",
+      );
+    }
+    throw error;
+  }
 }
 
 /**

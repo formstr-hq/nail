@@ -30,6 +30,7 @@ export interface ImportOutcome {
     membersUpserted: number;
     membersDeleted: number;
     seatPoolsUpserted: number;
+    admins: number;
   };
 }
 
@@ -77,6 +78,7 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
     membersUpserted: 0,
     membersDeleted: 0,
     seatPoolsUpserted: 0,
+    admins: 0,
   };
   const now = trx.fn.now();
 
@@ -252,6 +254,13 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
       .merge(["seats_total", "seats_used", "updated_at"]);
     changes.seatPoolsUpserted += 1;
   }
+
+  // --- Operators: the backend's set, replaced as a whole.
+  await trx("admins").where({ source: "legacy" }).del();
+  if (plan.admins.length) {
+    await trx("admins").insert(plan.admins.map((pubkey) => ({ pubkey, source: "legacy" }))).onConflict("pubkey").ignore();
+  }
+  changes.admins = plan.admins.length;
 
   return changes;
 }

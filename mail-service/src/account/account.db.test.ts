@@ -33,6 +33,7 @@ const admin = key();
 const member = key();
 const stranger = key();
 const newcomer = key();
+const operator = key();
 
 let db: Knex;
 let server: Server;
@@ -92,6 +93,7 @@ function snapshot(): LegacySnapshot {
       { id: 91, member_id: 72, nip05_id: 51, link_status: "active", member_status: "active", created_at: "2026-01-03T00:00:00Z" },
     ],
     seatPools: [{ owner_pubkey: owner.pk, seats_total: 3, seats_used: 2 }],
+    admins: [operator.pk],
   };
 }
 
@@ -415,6 +417,49 @@ suite("account API (real Postgres)", () => {
         body: { error: "Key too large" },
       });
       expect((await fetch(`${base}/api/wkd/policy`)).status).toBe(200);
+    });
+  });
+
+  describe("operators", () => {
+    it("lists every domain, for operators only", async () => {
+      const res = await call(operator, "GET", "/api/domains/admin/all");
+      expect(res.status).toBe(200);
+      expect(res.body.domains.map((d: any) => [d.id, d.domain])).toEqual([
+        [5, "acme.test"],
+        [6, "pend.test"],
+      ]);
+      expect(await call(owner, "GET", "/api/domains/admin/all")).toEqual({ status: 403, body: { error: "Unauthorized: admin only" } });
+    });
+
+    it("sets a domain's status; suspending takes it out of the bridge's directory", async () => {
+      expect(await call(operator, "PUT", "/api/domains/admin/acme.test/status", { status: "suspended" })).toEqual({
+        status: 200,
+        body: { domain: "acme.test", status: "suspended" },
+      });
+      expect((await call(null, "GET", "/api/domains/managed")).body).toEqual({ domains: [] });
+      expect(await call(operator, "PUT", "/api/domains/admin/acme.test/status", { status: "frozen" })).toEqual({ status: 400, body: { error: "Invalid status" } });
+      expect(await call(operator, "PUT", "/api/domains/admin/none.test/status", { status: "active" })).toEqual({ status: 404, body: { error: "Domain not found" } });
+    });
+
+    it("deletes a domain even with held addresses, which stay resolvable (backend behaviour)", async () => {
+      expect(await call(operator, "DELETE", "/api/domains/admin/acme.test")).toEqual({ status: 200, body: { deleted: "acme.test" } });
+      expect((await call(owner, "GET", "/api/domains/mine")).body.domains.map((d: any) => d.domain)).toEqual(["pend.test"]);
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=m1@acme.test")).body.pubkey).toBe(member.pk);
+    });
+
+    it("gives a platform name to a pubkey, with the backend's checks", async () => {
+      const res = await call(operator, "PUT", "/api/nip-05", { pubkey: newcomer.pk, nip05: "Gift" });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ pubkey: newcomer.pk, nip05: "gift", domain: "mailstr.app", wkd_hash: null, pgp_pubkey_b64: null });
+      expect(res.body.id).toBeGreaterThanOrEqual(NATIVE_ID_START);
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=gift@mailstr.app")).body.pubkey).toBe(newcomer.pk);
+
+      const put = (body: unknown) => call(operator, "PUT", "/api/nip-05", body);
+      expect(await put({ pubkey: newcomer.pk, nip05: "GIFT@mailstr.app" })).toEqual({ status: 409, body: { error: "This address is already taken." } });
+      expect(await put({ pubkey: newcomer.pk, nip05: "x@other.test" })).toEqual({ status: 400, body: { error: "Domain must be mailstr.app" } });
+      expect(await put({ pubkey: newcomer.pk, nip05: "support" })).toEqual({ status: 400, body: { error: "This address is reserved and cannot be registered." } });
+      expect(await put({ nip05: "x" })).toEqual({ status: 400, body: { error: "Missing required fields" } });
+      expect(await call(owner, "PUT", "/api/nip-05", { pubkey: newcomer.pk, nip05: "x" })).toEqual({ status: 403, body: { error: "Unauthorized: admin only" } });
     });
   });
 

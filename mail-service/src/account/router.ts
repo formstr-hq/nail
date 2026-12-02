@@ -4,6 +4,7 @@ import { nip19 } from "nostr-tools";
 import { requireNip98 } from "../auth/nip98.js";
 import type { Config } from "../config.js";
 import type { Db } from "../db.js";
+import { isReservedName } from "../reservedNames.js";
 import { parseAddress, single } from "../resolve.js";
 import { resolveAddress, resolveOnAnyDomain } from "../repo.js";
 import { wkdHash } from "../wkd.js";
@@ -200,6 +201,90 @@ export function accountRouter(
     if (domain.owner_pubkey !== req.res!.locals.pubkey) throw new Refuse(403, { error: "Not your domain" });
     return domain;
   }
+
+  /** An operator (the backend's `users.role = 'admin'`, imported), else the backend's 403. */
+  const requireAdmin: express.RequestHandler = async (_req, res, next) => {
+    try {
+      const admin = await db("admins").where({ pubkey: res.locals.pubkey }).first("pubkey");
+      if (!admin) return res.status(403).json({ error: "Unauthorized: admin only" });
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // ---------------------------------------------------------------- operators
+
+  router.get("/api/domains/admin/all", ...pre, auth, requireAdmin, async (_req, res) => {
+    try {
+      const domains = await db("domains").orderBy("id").select<DomainRow[]>("*");
+      res.json({ domains: domains.map(domainJson) });
+    } catch (error) {
+      fail(res, error, "list all domains");
+    }
+  });
+
+  router.put("/api/domains/admin/:domain/status", ...pre, auth, requireAdmin, async (req, res) => {
+    try {
+      const name = normalizeDomain(String(req.params.domain ?? ""));
+      const status = String(req.body?.status ?? "");
+      if (!["pending", "active", "suspended"].includes(status)) throw new Refuse(400, { error: "Invalid status" });
+      const updated = await db("domains").where({ domain: name }).update({ status, updated_at: db.fn.now() });
+      if (!updated) throw new Refuse(404, { error: "Domain not found" });
+      res.json({ domain: name, status });
+    } catch (error) {
+      fail(res, error, "set domain status");
+    }
+  });
+
+  // Operator delete: unlike the owner's, it does not refuse while addresses
+  // are held, and those addresses stay resolvable (backend behaviour).
+  router.delete("/api/domains/admin/:domain", ...pre, auth, requireAdmin, async (req, res) => {
+    try {
+      const name = normalizeDomain(String(req.params.domain ?? ""));
+      const domain = await domainByName(db, name);
+      const members = domain ? await listMembers(db, domain) : [];
+      if (domain) {
+        await db.transaction(async (trx) => {
+          await ensurePool(trx, domain.owner_pubkey);
+          await trx("domains").where({ id: domain.id }).del();
+          await recountOwnerSeats(trx, domain.owner_pubkey);
+        });
+        const exposed = exposeId(domain.legacy_id, domain.id);
+        for (const m of members) await grantsFor(domain.owner_pubkey, m.pubkey, [exposed]);
+      }
+      res.json({ deleted: name });
+    } catch (error) {
+      fail(res, error, "delete domain");
+    }
+  });
+
+  // Operator: give a platform name to a pubkey (no purchase).
+  router.put("/api/nip-05", ...pre, auth, requireAdmin, async (req, res) => {
+    try {
+      const { pubkey, nip05 } = (req.body ?? {}) as { pubkey?: string; nip05?: string };
+      if (!pubkey || !nip05) throw new Refuse(400, { error: "Missing required fields" });
+      const at = nip05.indexOf("@");
+      const domain = at !== -1 ? nip05.slice(at + 1).trim().toLowerCase() : mailDomain;
+      if (domain !== mailDomain) throw new Refuse(400, { error: `Domain must be ${mailDomain}` });
+      const localPart = (at !== -1 ? nip05.slice(0, at) : nip05).trim().toLowerCase();
+      if (isReservedName(localPart)) throw new Refuse(400, { error: "This address is reserved and cannot be registered." });
+      if (npubLocalPartMismatch(localPart, pubkey)) throw new Refuse(400, { error: NPUB_ADDRESS_MISMATCH });
+      // The backend accepts any string here; this table only holds hex keys.
+      if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
+      if (await resolveAddress(db, localPart, domain)) throw new Refuse(409, { error: "This address is already taken." });
+
+      const id = await db.transaction(async (trx) => {
+        const [address] = await trx("addresses").insert({ local_part: localPart, domain, status: "active" }).returning("id");
+        await trx("address_holders").insert({ address_id: address.id, pubkey });
+        return address.id as number;
+      });
+      res.status(201).json({ id, pubkey, nip05: localPart, domain, wkd_hash: null, pgp_pubkey_b64: null });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return res.status(409).json({ error: "This address is already taken." });
+      fail(res, error, "create nip05");
+    }
+  });
 
   // ---------------------------------------------------------------- public
 

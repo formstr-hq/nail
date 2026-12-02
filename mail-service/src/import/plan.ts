@@ -79,6 +79,8 @@ export interface LegacySnapshot {
   links: LegacyLink[];
   members?: LegacyMember[];
   seatPools?: LegacySeatPool[];
+  /** Operator pubkeys (`users.role = 'admin'`). */
+  admins?: string[];
 }
 
 export interface PlannedDomain {
@@ -125,6 +127,7 @@ export interface ImportReport {
   revoked: number;
   members: number;
   seatPools: number;
+  admins: number;
   /** Rows not imported, with why. */
   skipped: Array<{ legacy_id: number; row: string; reason: string }>;
   /** Names held live by more than one row once case is ignored. */
@@ -138,6 +141,7 @@ export interface ImportPlan {
   addresses: PlannedAddress[];
   members: PlannedMember[];
   seatPools: LegacySeatPool[];
+  admins: string[];
   report: ImportReport;
 }
 
@@ -161,6 +165,7 @@ export function planImport(snapshot: LegacySnapshot): ImportPlan {
     revoked: 0,
     members: 0,
     seatPools: 0,
+    admins: 0,
     skipped: [],
     collisions: [],
     lowercased: [],
@@ -288,5 +293,12 @@ export function planImport(snapshot: LegacySnapshot): ImportPlan {
   }));
   report.seatPools = seatPools.length;
 
-  return { domains, addresses, members, seatPools, report };
+  const admins = [...new Set((snapshot.admins ?? []).map((p) => p.trim().toLowerCase()))].filter((p) => {
+    if (HEX_PUBKEY.test(p)) return true;
+    report.skipped.push({ legacy_id: 0, row: `admin ${p.slice(0, 12)}`, reason: "pubkey is not 64 lowercase hex characters" });
+    return false;
+  });
+  report.admins = admins.length;
+
+  return { domains, addresses, members, seatPools, admins, report };
 }

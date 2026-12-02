@@ -49,6 +49,7 @@ backend forwards to them.** Spec and decisions:
 | `POST /api/domains`, `DELETE /api/domains/:domain`, `POST …/rotate-token` | NIP-98 (owner for the last two) |
 | `POST /api/domains/:domain/verify` | NIP-98, owner |
 | `POST /api/mails/send-wrap` | NIP-98 |
+| `GET /api/domains/admin/all`, `PUT /api/domains/admin/:domain/status`, `DELETE /api/domains/admin/:domain`, `PUT /api/nip-05` | NIP-98, operator |
 | `GET /api/mails/discovery` | public |
 | `PUT /api/wkd` | NIP-98, holder of the address |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
@@ -73,6 +74,9 @@ backend forwards to them.** Spec and decisions:
   (`DKIM_SELECTORS` / `DKIM_PUB_KEYS` / `DKIM_PRIV_KEYS`, what rspamd signs
   with). 200 verified, 400 not yet (`not-found` / `no-token`), 503 resolver
   failure. Same module as the backend's (`account/dkim.ts`).
+- **Operators** are the backend's `users.role = 'admin'`, copied by the import
+  (`admins`). The operator delete, unlike the owner's, does not refuse while
+  addresses are held, and those addresses stay resolvable (as in the backend).
 - **Sending** (`send-wrap`): a client's sealed gift wrap, validated like the
   backend does and handed to the bridge's `/v1/relay` with its bearer key
   (`BRIDGE_SEND_URL`, `BRIDGE_SEND_API_KEY`). The bridge's 400 is passed on;
@@ -160,12 +164,14 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    -- the backend computes seat pools for owners without one from seat orders:
    grant select on workspace_orders to mailsvc_reader;
    grant select (id, product, pubkey, product_id) on invoices to mailsvc_reader;
+   -- operators (users.role = 'admin'):
+   grant select (pubkey, role) on users to mailsvc_reader;
    SQL
    ```
 
-   An existing role only needs the three new grants (`workspace_seat_pools`,
-   `workspace_orders`, `invoices (...)`). Without them the import stops and
-   names them.
+   An existing role only needs the four new grants (`workspace_seat_pools`,
+   `workspace_orders`, `invoices (...)`, `users (pubkey, role)`). Without them
+   the import stops and names the missing one.
 
 2. **Nail's root `.env`**: add
 

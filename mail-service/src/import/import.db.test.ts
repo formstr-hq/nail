@@ -101,6 +101,11 @@ suite("legacy import (real Postgres)", () => {
       t.string("status").notNullable();
       t.string("owner_pubkey");
     });
+    await legacy.schema.createTable("users", (t) => {
+      t.increments("id");
+      t.string("pubkey").notNullable();
+      t.string("role");
+    });
     await legacy.schema.createTable("invoices", (t) => {
       t.increments("id");
       t.string("product");
@@ -270,5 +275,18 @@ suite("legacy import (real Postgres)", () => {
       { owner_pubkey: C, seats_total: 7, seats_used: 1 },
       { owner_pubkey: D, seats_total: 4, seats_used: 0 },
     ]);
+  });
+
+  it("copies the backend's operators, and follows changes to them", async () => {
+    const OP = "e".repeat(64);
+    await legacy("users").insert([
+      { pubkey: OP, role: "admin" },
+      { pubkey: A, role: "user" },
+    ]);
+    await importOnce();
+    expect(await target("admins").pluck("pubkey")).toEqual([OP]);
+    await legacy("users").where({ pubkey: OP }).update({ role: "user" });
+    await importOnce();
+    expect(await target("admins").pluck("pubkey")).toEqual([]);
   });
 });
