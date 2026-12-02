@@ -129,8 +129,9 @@ export function internalRouter(db: Knex, config: Config): express.Router {
         const done = await trx("name_fulfilments as f")
           .join("addresses as a", "a.id", "f.address_id")
           .where("f.order_ref", order_ref)
-          .first("a.id", "a.legacy_nip05_id");
-        if (done) return { status: "already" as const, id: exposeId(done.legacy_nip05_id, done.id) };
+          .first("a.id", "a.legacy_nip05_id", "f.outcome");
+        // A replay answers with what the first delivery did.
+        if (done) return { status: done.outcome as "created" | "already", id: exposeId(done.legacy_nip05_id, done.id) };
 
         const held = await trx("addresses as a")
           .join("address_holders as h", function () {
@@ -151,9 +152,10 @@ export function internalRouter(db: Knex, config: Config): express.Router {
           await trx("address_holders").insert({ address_id: address.id, pubkey });
           addressId = address.id;
         }
-        await trx("name_fulfilments").insert({ order_ref, address_id: addressId, pubkey });
+        const outcome = held ? ("already" as const) : ("created" as const);
+        await trx("name_fulfilments").insert({ order_ref, address_id: addressId, pubkey, outcome });
         await trx("name_reservations").where({ order_ref }).update({ consumed_at: trx.fn.now() });
-        return { status: held ? ("already" as const) : ("created" as const), id: exposeId(legacyId, addressId) };
+        return { status: outcome, id: exposeId(legacyId, addressId) };
       });
 
       if (result.status === "taken") return res.status(409).json({ error: `address ${name}@${dom} is already taken` });

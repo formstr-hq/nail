@@ -28,6 +28,9 @@ export async function up(knex: Knex): Promise<void> {
     t.text("order_ref").notNullable().unique();
     t.integer("address_id").notNullable().references("id").inTable("addresses").onDelete("CASCADE");
     t.text("pubkey").notNullable();
+    // What the first delivery did (created | already), returned on every replay,
+    // so a retry after the backend lost the answer still says "created".
+    t.text("outcome").notNullable();
     t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
   });
 

@@ -123,8 +123,10 @@ suite("payment handoff (real Postgres)", () => {
       expect(await resolves("fresh@mailstr.app")).toBe(B);
       expect(await db("name_reservations").where({ order_ref: "mail:1" }).first("consumed_at")).not.toEqual({ consumed_at: null });
 
+      // A replay answers with what the first delivery did, so a caller that lost
+      // the first answer still learns the name was created (and welcomes).
       const replay = await post("/internal/fulfil/name", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
-      expect(replay.body).toEqual({ status: "already", nip05_id: first.body.nip05_id, address: "fresh@mailstr.app" });
+      expect(replay.body).toEqual({ status: "created", nip05_id: first.body.nip05_id, address: "fresh@mailstr.app" });
       expect(await db("addresses").where({ local_part: "fresh" }).count("* as n").first()).toEqual({ n: "1" });
     });
 
