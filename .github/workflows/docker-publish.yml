@@ -21,7 +21,7 @@ concurrency:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAMESPACE: formstr-hq
-  IMAGES: nail-web nail-bridge
+  IMAGES: nail-web nail-bridge nail-mail-service
 
 jobs:
   build:
@@ -37,6 +37,9 @@ jobs:
           - image: nail-bridge
             context: nostr-bridge
             dockerfile: nostr-bridge/Dockerfile
+          - image: nail-mail-service
+            context: mail-service
+            dockerfile: mail-service/Dockerfile
     steps:
       - uses: actions/checkout@v4
 
