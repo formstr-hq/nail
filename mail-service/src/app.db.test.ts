@@ -43,6 +43,7 @@ const config: Config = {
   bridgeSendKey: "",
   mailApiBaseUrl: "",
   discoveryRelays: [],
+  internalKey: "",
 };
 
 async function address(localPart: string, domain: string, pubkey: string, state: "live" | "revoked" | "no-holder" = "live") {

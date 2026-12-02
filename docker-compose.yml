@@ -78,6 +78,9 @@ services:
       - BRIDGE_SEND_API_KEY=${MAILSVC_BRIDGE_SEND_API_KEY:-}
       - MAIL_API_BASE_URL=${MAILSVC_MAIL_API_BASE_URL:-}
       - MAIL_DISCOVERY_RELAYS=${MAILSVC_MAIL_DISCOVERY_RELAYS:-wss://relay.primal.net,wss://nos.lol}
+      # Payment handoff: the bearer key the backend uses for /internal/*
+      # (empty = those routes refuse everything).
+      - INTERNAL_KEY=${MAILSVC_INTERNAL_KEY:-}
       # Resolvers for domain verification (public by default).
       - VERIFY_DNS_SERVERS=${MAILSVC_VERIFY_DNS_SERVERS:-1.1.1.1,8.8.8.8,9.9.9.9}
     ports:

@@ -68,6 +68,7 @@ const config: Config = {
   bridgeSendKey: "",
   mailApiBaseUrl: "",
   discoveryRelays: [],
+  internalKey: "",
 };
 
 /** The backend as the import sees it: real-looking ids, one active workspace. */

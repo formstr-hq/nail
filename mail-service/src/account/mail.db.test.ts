@@ -42,6 +42,7 @@ function makeConfig(over: Partial<Config> = {}): Config {
     bridgeSendKey: "bridge-key",
     mailApiBaseUrl: "https://api.example.test/",
     discoveryRelays: ["wss://r1.test", "wss://r2.test"],
+    internalKey: "",
     ...over,
   };
 }

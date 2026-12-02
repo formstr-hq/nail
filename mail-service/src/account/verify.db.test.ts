@@ -52,6 +52,7 @@ const config: Config = {
   bridgeSendKey: "",
   mailApiBaseUrl: "",
   discoveryRelays: [],
+  internalKey: "",
 };
 
 /** One raw Redis command, for checking what onboarding wrote. */

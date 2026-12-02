@@ -13,6 +13,7 @@ import { buildDnsRecords, newDnsToken } from "./dns.js";
 import { exposeId, idLookup } from "./ids.js";
 import { consumeSeat, domainSeats, ensurePool, ownerSeats, recountOwnerSeats, releaseSeats } from "./seats.js";
 import { reconcileMemberGrants, type StorageClient } from "./storage.js";
+import { heldNip05Rows, internalRouter, reservedByOther } from "./internal.js";
 import { mailRouter } from "./mail.js";
 import { verifyDomain, type TxtResolver } from "./verify.js";
 
@@ -78,26 +79,6 @@ const domainByName = (db: Db, name: string): Promise<DomainRow | undefined> =>
 
 const memberOf = (db: Db, domainId: number, pubkey: string) =>
   db("workspace_members").where({ domain_id: domainId, pubkey }).first();
-
-/** Addresses `pubkey` holds now, as the backend's `nip05` rows. */
-async function heldNip05Rows(db: Db, pubkey: string) {
-  const rows = await db("addresses as a")
-    .join("address_holders as h", function () {
-      this.on("h.address_id", "=", "a.id").andOnVal("h.status", "=", "active");
-    })
-    .where({ "a.status": "active", "h.pubkey": pubkey })
-    .orderByRaw("coalesce(a.legacy_nip05_id, a.id)")
-    .select("a.id", "a.legacy_nip05_id", "a.local_part", "a.domain", "a.wkd_hash", "a.pgp_pubkey_b64");
-  return rows.map((r) => ({
-    id: exposeId(r.legacy_nip05_id, r.id),
-    pubkey,
-    nip05: r.local_part,
-    domain: r.domain,
-    wkd_hash: r.wkd_hash,
-    pgp_pubkey_b64: r.pgp_pubkey_b64,
-    _id: r.id as number,
-  }));
-}
 
 /** The members list of one domain, shaped like the backend's `listMembers`. */
 async function listMembers(db: Db, domain: DomainRow) {
@@ -272,7 +253,9 @@ export function accountRouter(
       if (npubLocalPartMismatch(localPart, pubkey)) throw new Refuse(400, { error: NPUB_ADDRESS_MISMATCH });
       // The backend accepts any string here; this table only holds hex keys.
       if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
-      if (await resolveAddress(db, localPart, domain)) throw new Refuse(409, { error: "This address is already taken." });
+      if ((await resolveAddress(db, localPart, domain)) || (await reservedByOther(db, localPart, domain))) {
+        throw new Refuse(409, { error: "This address is already taken." });
+      }
 
       const id = await db.transaction(async (trx) => {
         const [address] = await trx("addresses").insert({ local_part: localPart, domain, status: "active" }).returning("id");
@@ -293,7 +276,11 @@ export function accountRouter(
       const address = single(req.query.address)?.trim();
       const parts = address ? parseAddress(address) : null;
       if (!parts) return res.status(400).json({ error: "Query parameter 'address' is required" });
-      res.json({ available: !(await resolveAddress(db, parts.localPart, parts.domain)) });
+      // A name held for someone's open invoice is not available either.
+      const taken =
+        (await resolveAddress(db, parts.localPart, parts.domain)) ||
+        (await reservedByOther(db, parts.localPart, parts.domain));
+      res.json({ available: !taken });
     } catch (error) {
       fail(res, error, "check address");
     }
@@ -690,6 +677,7 @@ export function accountRouter(
     }
   });
 
+  router.use(internalRouter(db, config));
   router.use(mailRouter(db, config, pre));
 
   return router;

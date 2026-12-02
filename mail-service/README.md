@@ -51,6 +51,7 @@ backend forwards to them.** Spec and decisions:
 | `POST /api/mails/send-wrap` | NIP-98 |
 | `GET /api/domains/admin/all`, `PUT /api/domains/admin/:domain/status`, `DELETE /api/domains/admin/:domain`, `PUT /api/nip-05` | NIP-98, operator |
 | `GET /api/mails/discovery` | public |
+| `POST /internal/names/reserve`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats`, `GET /internal/addresses` | bearer `INTERNAL_KEY` (the backend only) |
 | `PUT /api/wkd` | NIP-98, holder of the address |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
 
@@ -77,6 +78,14 @@ backend forwards to them.** Spec and decisions:
 - **Operators** are the backend's `users.role = 'admin'`, copied by the import
   (`admins`). The operator delete, unlike the owner's, does not refuse while
   addresses are held, and those addresses stay resolvable (as in the backend).
+- **Payment handoff** (`/internal/*`, the backend only): the backend keeps
+  payments and hands over what they buy, keyed by its order reference and
+  safe to repeat (it delivers from an outbox and retries). `names/reserve`
+  holds a name for an open invoice (the public `check` then reports it taken);
+  `fulfil/name` creates the bought name — or confirms it to the same buyer —
+  and answers 409 if someone else holds or has reserved it; `fulfil/seats`
+  credits an owner's pool once per order (seeding it first, mirroring on the
+  domain while the buyer still owns it), as the backend does.
 - **Sending** (`send-wrap`): a client's sealed gift wrap, validated like the
   backend does and handed to the bridge's `/v1/relay` with its bearer key
   (`BRIDGE_SEND_URL`, `BRIDGE_SEND_API_KEY`). The bridge's 400 is passed on;
@@ -194,7 +203,11 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    | `MAILSVC_MAILCOW_REDIS_PASSWORD` | `REDISPASS` from mailcow's `mailcow.conf` |
    | `MAILSVC_MAILCOW_NETWORK` | only if mailcow's project isn't `mailcowdockerized`: `<COMPOSE_PROJECT_NAME>_mailcow-network` |
 
-   and for sending (send-wrap, discovery):
+   For the payment handoff: `MAILSVC_INTERNAL_KEY` — a new secret
+   (`openssl rand -hex 32`), the same value as the backend's
+   `MAIL_SERVICE_KEY`.
+
+   And for sending (send-wrap, discovery):
 
    | Variable | Value |
    |---|---|

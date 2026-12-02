@@ -4,6 +4,7 @@ import * as m001 from "./migrations/001_addresses.js";
 import * as m002 from "./migrations/002_legacy_import.js";
 import * as m003 from "./migrations/003_account.js";
 import * as m004 from "./migrations/004_admins.js";
+import * as m005 from "./migrations/005_payments.js";
 
 /**
  * Migrations are imported, not discovered on disk: the service runs as ESM
@@ -15,6 +16,7 @@ const migrations: Record<string, { up(k: Knex): Promise<void>; down(k: Knex): Pr
   "002_legacy_import": m002,
   "003_account": m003,
   "004_admins": m004,
+  "005_payments": m005,
 };
 
 export const migrationSource: Knex.MigrationSource<string> = {

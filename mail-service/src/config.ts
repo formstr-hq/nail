@@ -34,6 +34,8 @@ export interface Config {
   mailApiBaseUrl: string;
   /** Relays advertised in mail discovery. */
   discoveryRelays: string[];
+  /** Bearer key the backend uses for /internal/*; empty = those routes refuse everything. */
+  internalKey: string;
   /** Storage-plans proxy + this service's own NIP-98 key; null = grant moves skipped. */
   storage: { url: string; serviceKey: string } | null;
 }
@@ -60,5 +62,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.STORAGE_PLANS_URL && env.STORAGE_SERVICE_KEY
         ? { url: env.STORAGE_PLANS_URL, serviceKey: env.STORAGE_SERVICE_KEY }
         : null,
+    internalKey: env.INTERNAL_KEY ?? "",
   };
 }
