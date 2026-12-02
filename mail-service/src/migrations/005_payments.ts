@@ -5,8 +5,12 @@ import type { Knex } from "knex";
  * by the backend's order reference, so a repeated delivery — the backend
  * retries from its outbox — is answered from here instead of acting twice.
  *
- * - name_reservations: a name held for an open invoice, so two buyers cannot
- *   pay for the same name. Expires; consumed when its order is fulfilled.
+ * - name_reservations: a name held for an order, so two buyers cannot pay for
+ *   the same name. It never lapses on a timer — a payment can arrive late and
+ *   must still find its name. It ends when the order is fulfilled
+ *   (consumed_at) or when the backend releases it because the order can no
+ *   longer be paid (released_at: an expired Lightning invoice, an expired
+ *   card checkout).
  * - name_fulfilments: which address an order created (or found).
  * - seat_credits: seats an order added to an owner's pool.
  */
@@ -17,8 +21,8 @@ export async function up(knex: Knex): Promise<void> {
     t.text("local_part").notNullable();
     t.text("domain").notNullable();
     t.text("pubkey").notNullable();
-    t.timestamp("expires_at", { useTz: true }).notNullable();
     t.timestamp("consumed_at", { useTz: true });
+    t.timestamp("released_at", { useTz: true });
     t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
     t.index(["local_part", "domain"]);
   });

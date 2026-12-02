@@ -14,7 +14,8 @@ import { ensurePool, poolView } from "./seats.js";
  * reachable without it. Every call is keyed by the backend's order reference
  * and safe to repeat — the backend delivers from an outbox and retries.
  *
- *   POST /internal/names/reserve   hold a name for an open invoice
+ *   POST /internal/names/reserve   hold a name for an order
+ *   POST /internal/names/release   the order can no longer be paid: let the name go
  *   POST /internal/fulfil/name     a paid name: create it (or confirm it)
  *   POST /internal/fulfil/seats    a paid seat pack: credit the owner's pool
  *   GET  /internal/addresses       held addresses of a pubkey (backend views)
@@ -28,7 +29,7 @@ export async function reservedByOther(db: Db, localPart: string, domain: string,
   const q = db("name_reservations")
     .where({ local_part: localPart, domain })
     .whereNull("consumed_at")
-    .where("expires_at", ">", db.fn.now());
+    .whereNull("released_at");
   if (orderRef) q.whereNot({ order_ref: orderRef });
   return Boolean(await q.first("id"));
 }
@@ -81,34 +82,55 @@ export function internalRouter(db: Knex, config: Config): express.Router {
 
   router.post("/internal/names/reserve", ...pre, async (req, res) => {
     try {
-      const { order_ref, pubkey, local_part, domain, ttl_seconds } = req.body ?? {};
+      const { order_ref, pubkey, local_part, domain } = req.body ?? {};
       if (typeof order_ref !== "string" || !order_ref) return bad(res, "order_ref is required");
       if (typeof pubkey !== "string" || !PUBKEY_RE.test(pubkey)) return bad(res, "A valid hex pubkey is required");
       if (typeof local_part !== "string" || !local_part.trim()) return bad(res, "local_part is required");
       const name = local_part.trim().toLowerCase();
       const dom = String(domain ?? config.platformDomains[0] ?? "").trim().toLowerCase();
-      const ttl = Math.min(Math.max(Number(ttl_seconds) || 3600, 60), 7 * 86400);
 
       await db.transaction(async (trx) => {
         // Serialise reservations of one name (no row to lock yet: an advisory lock on the name).
         await trx.raw("select pg_advisory_xact_lock(hashtext(?))", [`reserve:${name}@${dom}`]);
+        const existing = await trx("name_reservations").where({ order_ref }).first("local_part", "domain", "consumed_at", "released_at");
+        // An order holds one name for good: asking for another is refused.
+        if (existing && (existing.local_part !== name || existing.domain !== dom)) {
+          throw Object.assign(new Error("order reserved another name"), { http: 409 });
+        }
+        // Already fulfilled: nothing left to hold.
+        if (existing?.consumed_at) return;
         if (await resolveAddress(trx, name, dom)) throw Object.assign(new Error("taken"), { http: 409 });
         if (await reservedByOther(trx, name, dom, order_ref)) throw Object.assign(new Error("taken"), { http: 409 });
-        await trx("name_reservations")
-          .insert({
-            order_ref,
-            local_part: name,
-            domain: dom,
-            pubkey,
-            expires_at: trx.raw(`now() + interval '${ttl} seconds'`),
-          })
-          .onConflict("order_ref")
-          .merge(["expires_at"]);
+        if (existing) {
+          // The same order again. Released meanwhile (a late payment): held
+          // again, since the name is still free.
+          if (existing.released_at) await trx("name_reservations").where({ order_ref }).update({ released_at: null });
+          return;
+        }
+        await trx("name_reservations").insert({ order_ref, local_part: name, domain: dom, pubkey });
       });
       res.json({ reserved: true, address: `${name}@${dom}` });
     } catch (error) {
       if ((error as { http?: number }).http === 409) return res.status(409).json({ error: "This address is already taken." });
       console.error("mail-service: reserve failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // The backend calls this only once the order can no longer be paid; a
+  // fulfilled reservation is not affected. Idempotent.
+  router.post("/internal/names/release", ...pre, async (req, res) => {
+    try {
+      const { order_ref } = req.body ?? {};
+      if (typeof order_ref !== "string" || !order_ref) return bad(res, "order_ref is required");
+      const released = await db("name_reservations")
+        .where({ order_ref })
+        .whereNull("consumed_at")
+        .whereNull("released_at")
+        .update({ released_at: db.fn.now() });
+      res.json({ released: released > 0 });
+    } catch (error) {
+      console.error("mail-service: release failed:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });

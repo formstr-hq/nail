@@ -105,11 +105,50 @@ suite("payment handoff (real Postgres)", () => {
       expect((await post("/internal/names/reserve", { order_ref: "mail:3", pubkey: B, local_part: "taken" })).status).toBe(409);
     });
 
-    it("lapses when it expires", async () => {
+    it("never lapses on its own: only a release lets the name go", async () => {
       await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
-      await db("name_reservations").update({ expires_at: db.raw("now() - interval '1 second'") });
+      // However long the payment takes, the name stays with the order.
+      await db("name_reservations").update({ created_at: db.raw("now() - interval '30 days'") });
+      expect(await available("fresh@mailstr.app")).toBe(false);
+      expect(await post("/internal/names/release", { order_ref: "mail:1" })).toEqual({ status: 200, body: { released: true } });
       expect(await available("fresh@mailstr.app")).toBe(true);
-      expect((await post("/internal/names/reserve", { order_ref: "mail:2", pubkey: A, local_part: "fresh" })).status).toBe(200);
+      // Releasing again, or an unknown order, is harmless.
+      expect((await post("/internal/names/release", { order_ref: "mail:1" })).body).toEqual({ released: false });
+      expect((await post("/internal/names/release", { order_ref: "nope" })).body).toEqual({ released: false });
+    });
+
+    it("does not let an order switch names", async () => {
+      await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
+      expect((await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "other" })).status).toBe(409);
+    });
+
+    it("holds a released order's name again while it is still free, and not once it is gone", async () => {
+      await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
+      await post("/internal/names/release", { order_ref: "mail:1" });
+      expect((await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" })).status).toBe(200);
+      expect(await available("fresh@mailstr.app")).toBe(false);
+
+      await post("/internal/names/release", { order_ref: "mail:1" });
+      await post("/internal/names/reserve", { order_ref: "mail:2", pubkey: A, local_part: "fresh" });
+      expect((await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" })).status).toBe(409);
+    });
+
+    it("answers a fulfilled order's repeat hold without refusing", async () => {
+      await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
+      await post("/internal/fulfil/name", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
+      expect((await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" })).status).toBe(200);
+    });
+
+    it("guarantees the paid order its name: fulfilment after a long wait still succeeds", async () => {
+      await post("/internal/names/reserve", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
+      // Someone else tries to buy it meanwhile: refused at reservation and at fulfilment.
+      expect((await post("/internal/names/reserve", { order_ref: "mail:2", pubkey: A, local_part: "fresh" })).status).toBe(409);
+      expect((await post("/internal/fulfil/name", { order_ref: "mail:2", pubkey: A, local_part: "fresh" })).status).toBe(409);
+      const paid = await post("/internal/fulfil/name", { order_ref: "mail:1", pubkey: B, local_part: "fresh" });
+      expect(paid).toMatchObject({ status: 200, body: { status: "created", address: "fresh@mailstr.app" } });
+      // Once fulfilled, a stray release does not undo it.
+      expect((await post("/internal/names/release", { order_ref: "mail:1" })).body).toEqual({ released: false });
+      expect(await resolves("fresh@mailstr.app")).toBe(B);
     });
   });
 
