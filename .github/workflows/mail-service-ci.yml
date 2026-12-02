@@ -1,0 +1,47 @@
+name: Mail service CI
+
+on:
+  push:
+    paths:
+      - 'mail-service/**'
+      - '.github/workflows/mail-service-ci.yml'
+  pull_request:
+    paths:
+      - 'mail-service/**'
+      - '.github/workflows/mail-service-ci.yml'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mail-service
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: mailsvc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Its own pnpm project and lockfile, like nostr-bridge.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Test (unit + real Postgres)
+        run: pnpm test
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:ci@localhost:5432/mailsvc_test
