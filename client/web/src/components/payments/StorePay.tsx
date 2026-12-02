@@ -54,6 +54,8 @@ export default function StorePay({ order, signer, tier, onResult, onError }: Met
       const outcome = await purchase(signer, sku.id, intentFor(order))
       if (outcome.status === 'paid') onResult({ status: 'paid' })
       else if (outcome.status === 'needs_attention') onResult({ status: 'needs_attention', reason: outcome.reason })
+      // Nothing was charged: say why and what to do.
+      else if (outcome.status === 'unavailable') onError(outcome.reason)
       // cancelled: the buyer closed the store sheet, so no alert, just return here.
     } catch (err) {
       // The store may have charged already; the same token is retried, never re-bought.
