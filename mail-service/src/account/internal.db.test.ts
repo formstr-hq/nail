@@ -216,4 +216,17 @@ suite("payment handoff (real Postgres)", () => {
       addresses: [{ id: 50, pubkey: A, nip05: "taken", domain: "mailstr.app", wkd_hash: null, pgp_pubkey_b64: null }],
     });
   });
+
+  it("describes a domain and its owner's pool, for seat checkout", async () => {
+    const res = await fetch(`${base}/internal/domains/ACME.test`, { headers: { authorization: `Bearer ${KEY}` } });
+    expect(await res.json()).toEqual({
+      id: 5,
+      domain: "acme.test",
+      owner_pubkey: OWNER,
+      status: "active",
+      pool: { total: 2, used: 1, available: 1 },
+    });
+    const missing = await fetch(`${base}/internal/domains/none.test`, { headers: { authorization: `Bearer ${KEY}` } });
+    expect([missing.status, await missing.json()]).toEqual([404, { error: "Domain not registered" }]);
+  });
 });

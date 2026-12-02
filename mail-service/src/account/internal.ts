@@ -6,7 +6,7 @@ import type { Config } from "../config.js";
 import type { Db } from "../db.js";
 import { resolveAddress } from "../repo.js";
 import { exposeId, idLookup } from "./ids.js";
-import { ensurePool } from "./seats.js";
+import { ensurePool, poolView } from "./seats.js";
 
 /**
  * The backend's handoff into the mail service (it keeps payments; the mail
@@ -18,6 +18,7 @@ import { ensurePool } from "./seats.js";
  *   POST /internal/fulfil/name     a paid name: create it (or confirm it)
  *   POST /internal/fulfil/seats    a paid seat pack: credit the owner's pool
  *   GET  /internal/addresses       held addresses of a pubkey (backend views)
+ *   GET  /internal/domains/:domain a domain and its owner's pool (seat checkout)
  */
 
 const PUBKEY_RE = /^[0-9a-f]{64}$/;
@@ -193,6 +194,26 @@ export function internalRouter(db: Knex, config: Config): express.Router {
       res.json({ credited: true, already: !credited });
     } catch (error) {
       console.error("mail-service: fulfil seats failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Seat checkout: the backend validates a seat purchase against the domain
+  // as the mail service has it (owner, status, the owner's pool).
+  router.get("/internal/domains/:domain", authorized, async (req, res) => {
+    try {
+      const name = String(req.params.domain).trim().toLowerCase().replace(/\.$/, "");
+      const d = await db("domains").where({ domain: name }).first("id", "legacy_id", "domain", "owner_pubkey", "status");
+      if (!d) return res.status(404).json({ error: "Domain not registered" });
+      res.json({
+        id: exposeId(d.legacy_id, d.id),
+        domain: d.domain,
+        owner_pubkey: d.owner_pubkey,
+        status: d.status,
+        pool: await poolView(db, d.owner_pubkey),
+      });
+    } catch (error) {
+      console.error("mail-service: internal domain failed:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
