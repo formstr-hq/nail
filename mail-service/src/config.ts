@@ -23,12 +23,12 @@ export interface Config {
   directoryKey: string;
   /** Public hostnames a NIP-98 `u` tag may name (the backend's, when it forwards). */
   authHosts: string[];
-  /** The mailcow host workspace MX records point at. */
+  /** The mailcow host workspace MX records point at (backend: MAIL_HOST, else MAIL_DOMAIN). */
   mailHost: string;
+  /** Resolvers for domain verification (public by default). */
+  verifyDnsServers: string[];
   /** Storage-plans proxy + this service's own NIP-98 key; null = grant moves skipped. */
   storage: { url: string; serviceKey: string } | null;
-  /** mailcow's Redis, read-only, for the DKIM value in the DNS view; null = placeholder. */
-  redis: { host: string; port: number; password?: string } | null;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -40,17 +40,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminPubkey: env.ADMIN_PUBKEY ?? "",
     directoryKey: env.DOMAIN_DIRECTORY_KEY ?? "",
     authHosts: list(env.AUTH_HOSTS),
-    mailHost: env.MAIL_HOST || "mail.example.com",
+    mailHost: env.MAIL_HOST || list(env.PLATFORM_DOMAINS ?? "mailstr.app")[0] || "mail.example.com",
+    verifyDnsServers: list(env.VERIFY_DNS_SERVERS ?? "1.1.1.1,8.8.8.8,9.9.9.9"),
     storage:
       env.STORAGE_PLANS_URL && env.STORAGE_SERVICE_KEY
         ? { url: env.STORAGE_PLANS_URL, serviceKey: env.STORAGE_SERVICE_KEY }
         : null,
-    redis: env.MAILCOW_REDIS_HOST
-      ? {
-          host: env.MAILCOW_REDIS_HOST,
-          port: Number(env.MAILCOW_REDIS_PORT ?? 6379),
-          password: env.MAILCOW_REDIS_PASSWORD || undefined,
-        }
-      : null,
   };
 }

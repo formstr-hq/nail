@@ -7,10 +7,12 @@ import type { Db } from "../db.js";
 import { parseAddress, single } from "../resolve.js";
 import { resolveAddress, resolveOnAnyDomain } from "../repo.js";
 import { wkdHash } from "../wkd.js";
-import { buildDnsRecords, newDnsToken, readDkimDnsValue } from "./dns.js";
+import { getDkimDnsValue } from "./dkim.js";
+import { buildDnsRecords, newDnsToken } from "./dns.js";
 import { exposeId, idLookup } from "./ids.js";
 import { consumeSeat, domainSeats, ensurePool, ownerSeats, recountOwnerSeats, releaseSeats } from "./seats.js";
 import { reconcileMemberGrants, type StorageClient } from "./storage.js";
+import { verifyDomain, type TxtResolver } from "./verify.js";
 
 /**
  * The account API: the backend's authenticated NIP-05 / workspace endpoints
@@ -160,7 +162,7 @@ class Refuse extends Error {
 export function accountRouter(
   db: Knex,
   config: Config,
-  deps: { storage: StorageClient | null; requireReady: express.RequestHandler },
+  deps: { storage: StorageClient | null; requireReady: express.RequestHandler; resolveTxt: TxtResolver },
 ): express.Router {
   const router = express.Router();
   const auth = requireNip98(config.authHosts);
@@ -312,7 +314,7 @@ export function accountRouter(
         dns: buildDnsRecords({
           domain: domain.domain,
           dnsToken: domain.dns_token ?? "<rotate a token>",
-          dkimTxtValue: await readDkimDnsValue(config.redis, domain.domain),
+          dkimTxtValue: await getDkimDnsValue(domain.domain),
           mailHost: config.mailHost,
         }),
       });
@@ -552,6 +554,17 @@ export function accountRouter(
       res.json({ deleted: domain.domain });
     } catch (error) {
       fail(res, error, "remove domain");
+    }
+  });
+
+  router.post("/api/domains/:domain/verify", ...pre, auth, async (req, res) => {
+    try {
+      const domain = await owned(req);
+      const outcome = await verifyDomain(db, domain, deps.resolveTxt, mailDomain);
+      // Not verified yet is a result (400); a resolver failure is retryable (503).
+      res.status(outcome.status === "verified" ? 200 : outcome.status === "error" ? 503 : 400).json(outcome);
+    } catch (error) {
+      fail(res, error, "verify domain");
     }
   });
 

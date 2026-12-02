@@ -62,7 +62,7 @@ const config: Config = {
   authHosts: ["api.formstr.app"],
   mailHost: "mails.test",
   storage: null,
-  redis: null,
+  verifyDnsServers: [],
 };
 
 /** The backend as the import sees it: real-looking ids, one active workspace. */

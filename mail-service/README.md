@@ -47,6 +47,7 @@ backend forwards to them.** Spec and decisions:
 | `GET /api/domains/:domain/members` | NIP-98, owner/admin |
 | `POST /api/domains/:domain/members`, `DELETE …/members/:pubkey`, `DELETE …/addresses/:nip05Id` | NIP-98, owner/admin |
 | `POST /api/domains`, `DELETE /api/domains/:domain`, `POST …/rotate-token` | NIP-98 (owner for the last two) |
+| `POST /api/domains/:domain/verify` | NIP-98, owner |
 | `PUT /api/wkd` | NIP-98, holder of the address |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
 
@@ -62,9 +63,16 @@ backend forwards to them.** Spec and decisions:
   service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). That key's
   npub **must be registered in the storage orchestrator's `service_account`
   table** (Deploying, step 6). Unset: the move is skipped and logged.
-- **DNS view** reads the DKIM value from mailcow's Redis
-  (`MAILCOW_REDIS_HOST/PORT/PASSWORD`), best-effort; unset or unreachable, it
-  shows the backend's placeholder.
+- **Domain verification** (`verify`): checks `_mailstr-verify.<domain>` TXT
+  against the owner's token through public resolvers (`VERIFY_DNS_SERVERS`);
+  found → the domain is active. Then, on every verify of an active domain,
+  onboarding: the bridge identity `_smtp@<domain>` (copied from the platform's
+  `_smtp`) and a **DKIM key written to mailcow's Redis**
+  (`DKIM_SELECTORS` / `DKIM_PUB_KEYS` / `DKIM_PRIV_KEYS`, what rspamd signs
+  with). 200 verified, 400 not yet (`not-found` / `no-token`), 503 resolver
+  failure. Same module as the backend's (`account/dkim.ts`).
+- **DNS view** reads the DKIM value from the same Redis, best-effort; without
+  Redis it shows the backend's placeholder.
 - `MAIL_HOST`: the mailcow host workspace MX records point at (the backend's
   `MAIL_HOST`).
 
@@ -163,7 +171,17 @@ Prerequisites: the backend runs on the same host in Docker, on the external
 
    Optional, for the account API: `MAILSVC_AUTH_HOSTS`, `MAILSVC_MAIL_HOST`,
    `MAILSVC_STORAGE_PLANS_URL`, `MAILSVC_STORAGE_SERVICE_KEY`,
-   `MAILSVC_MAILCOW_REDIS_HOST/PORT/PASSWORD` (see "Account API").
+   `MAILSVC_VERIFY_DNS_SERVERS` (see "Account API"), and for domain
+   verification's DKIM keys:
+
+   | Variable | Value |
+   |---|---|
+   | `MAILSVC_MAILCOW_REDIS_HOST` | `redis-mailcow` |
+   | `MAILSVC_MAILCOW_REDIS_PASSWORD` | `REDISPASS` from mailcow's `mailcow.conf` |
+   | `MAILSVC_MAILCOW_NETWORK` | only if mailcow's project isn't `mailcowdockerized`: `<COMPOSE_PROJECT_NAME>_mailcow-network` |
+
+   The service joins mailcow's Docker network (and the backend's `formstr`
+   network); both must exist on the host.
 
    The first three are required: Compose checks the whole file, so without
    them **every** `docker compose` command in nail's root — the web deploy

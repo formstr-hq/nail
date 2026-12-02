@@ -38,7 +38,7 @@ const config: Config = {
   authHosts: [],
   mailHost: "mail.example.com",
   storage: null,
-  redis: null,
+  verifyDnsServers: [],
 };
 
 async function address(localPart: string, domain: string, pubkey: string, state: "live" | "revoked" | "no-holder" = "live") {
