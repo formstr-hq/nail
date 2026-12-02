@@ -17,7 +17,8 @@ export type Probe =
   | { kind: "check"; address: string }
   | { kind: "served"; domain: string }
   | { kind: "get-pubkey"; nip05: string }
-  | { kind: "wkd"; hash: string; host: string };
+  | { kind: "wkd"; hash: string; host: string }
+  | { kind: "discovery" };
 
 export interface Answer {
   status: number;
@@ -48,6 +49,8 @@ export function describeProbe(p: Probe): string {
       return `get-pubkey ${p.nip05}`;
     case "wkd":
       return `wkd ${p.hash} host=${p.host}`;
+    case "discovery":
+      return "mail discovery";
   }
 }
 
@@ -69,6 +72,8 @@ export function requestFor(p: Probe): { path: string; headers: Record<string, st
       return { path: `/api/nip-05/get-pubkey/${q(p.nip05)}`, headers: {} };
     case "wkd":
       return { path: `/api/wkd/hu/${q(p.hash)}`, headers: { "x-forwarded-host": p.host } };
+    case "discovery":
+      return { path: "/api/mails/discovery", headers: {} };
   }
 }
 
@@ -111,7 +116,7 @@ export function buildProbes(input: {
 }): Probe[] {
   const reserved = input.reserved ?? ["support", "postmaster", "admin"];
   const variants = (s: string) => [...new Set([s, s.toUpperCase(), s.charAt(0).toUpperCase() + s.slice(1)])];
-  const probes: Probe[] = [{ kind: "directory" }];
+  const probes: Probe[] = [{ kind: "directory" }, { kind: "discovery" }];
   const seen = new Set<string>();
   const add = (p: Probe) => {
     const key = JSON.stringify(p);

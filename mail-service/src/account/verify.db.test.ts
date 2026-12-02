@@ -48,6 +48,10 @@ const config: Config = {
   mailHost: "mails.test",
   storage: null,
   verifyDnsServers: [],
+  bridgeSendUrl: "",
+  bridgeSendKey: "",
+  mailApiBaseUrl: "",
+  discoveryRelays: [],
 };
 
 /** One raw Redis command, for checking what onboarding wrote. */

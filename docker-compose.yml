@@ -71,6 +71,13 @@ services:
       - MAILCOW_REDIS_HOST=${MAILSVC_MAILCOW_REDIS_HOST:-}
       - MAILCOW_REDIS_PORT=${MAILSVC_MAILCOW_REDIS_PORT:-6379}
       - MAILCOW_REDIS_PASSWORD=${MAILSVC_MAILCOW_REDIS_PASSWORD:-}
+      # Sending: send-wrap forwards clients' sealed mail to the bridge's
+      # /v1/relay (on mailcow's network: http://nostr-bridge:2500) with the
+      # bridge's SEND_API_KEY; discovery advertises this API's public URL.
+      - BRIDGE_SEND_URL=${MAILSVC_BRIDGE_SEND_URL:-}
+      - BRIDGE_SEND_API_KEY=${MAILSVC_BRIDGE_SEND_API_KEY:-}
+      - MAIL_API_BASE_URL=${MAILSVC_MAIL_API_BASE_URL:-}
+      - MAIL_DISCOVERY_RELAYS=${MAILSVC_MAIL_DISCOVERY_RELAYS:-wss://relay.primal.net,wss://nos.lol}
       # Resolvers for domain verification (public by default).
       - VERIFY_DNS_SERVERS=${MAILSVC_VERIFY_DNS_SERVERS:-1.1.1.1,8.8.8.8,9.9.9.9}
     ports:

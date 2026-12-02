@@ -12,6 +12,7 @@ import { buildDnsRecords, newDnsToken } from "./dns.js";
 import { exposeId, idLookup } from "./ids.js";
 import { consumeSeat, domainSeats, ensurePool, ownerSeats, recountOwnerSeats, releaseSeats } from "./seats.js";
 import { reconcileMemberGrants, type StorageClient } from "./storage.js";
+import { mailRouter } from "./mail.js";
 import { verifyDomain, type TxtResolver } from "./verify.js";
 
 /**
@@ -603,6 +604,8 @@ export function accountRouter(
       fail(res, error, "publish WKD key");
     }
   });
+
+  router.use(mailRouter(db, config, pre));
 
   return router;
 }

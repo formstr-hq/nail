@@ -39,6 +39,10 @@ const config: Config = {
   mailHost: "mail.example.com",
   storage: null,
   verifyDnsServers: [],
+  bridgeSendUrl: "",
+  bridgeSendKey: "",
+  mailApiBaseUrl: "",
+  discoveryRelays: [],
 };
 
 async function address(localPart: string, domain: string, pubkey: string, state: "live" | "revoked" | "no-holder" = "live") {

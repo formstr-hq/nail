@@ -63,6 +63,10 @@ const config: Config = {
   mailHost: "mails.test",
   storage: null,
   verifyDnsServers: [],
+  bridgeSendUrl: "",
+  bridgeSendKey: "",
+  mailApiBaseUrl: "",
+  discoveryRelays: [],
 };
 
 /** The backend as the import sees it: real-looking ids, one active workspace. */

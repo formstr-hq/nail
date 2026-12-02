@@ -48,6 +48,8 @@ backend forwards to them.** Spec and decisions:
 | `POST /api/domains/:domain/members`, `DELETE …/members/:pubkey`, `DELETE …/addresses/:nip05Id` | NIP-98, owner/admin |
 | `POST /api/domains`, `DELETE /api/domains/:domain`, `POST …/rotate-token` | NIP-98 (owner for the last two) |
 | `POST /api/domains/:domain/verify` | NIP-98, owner |
+| `POST /api/mails/send-wrap` | NIP-98 |
+| `GET /api/mails/discovery` | public |
 | `PUT /api/wkd` | NIP-98, holder of the address |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
 
@@ -71,6 +73,12 @@ backend forwards to them.** Spec and decisions:
   (`DKIM_SELECTORS` / `DKIM_PUB_KEYS` / `DKIM_PRIV_KEYS`, what rspamd signs
   with). 200 verified, 400 not yet (`not-found` / `no-token`), 503 resolver
   failure. Same module as the backend's (`account/dkim.ts`).
+- **Sending** (`send-wrap`): a client's sealed gift wrap, validated like the
+  backend does and handed to the bridge's `/v1/relay` with its bearer key
+  (`BRIDGE_SEND_URL`, `BRIDGE_SEND_API_KEY`). The bridge's 400 is passed on;
+  anything else is a 502 without internals. **Discovery** advertises the
+  bridge pubkey (`_smtp@<platform domain>`), `MAIL_API_BASE_URL/api/mails/send-wrap`
+  and `MAIL_DISCOVERY_RELAYS`.
 - **DNS view** reads the DKIM value from the same Redis, best-effort; without
   Redis it shows the backend's placeholder.
 - `MAIL_HOST`: the mailcow host workspace MX records point at (the backend's
@@ -179,6 +187,15 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    | `MAILSVC_MAILCOW_REDIS_HOST` | `redis-mailcow` |
    | `MAILSVC_MAILCOW_REDIS_PASSWORD` | `REDISPASS` from mailcow's `mailcow.conf` |
    | `MAILSVC_MAILCOW_NETWORK` | only if mailcow's project isn't `mailcowdockerized`: `<COMPOSE_PROJECT_NAME>_mailcow-network` |
+
+   and for sending (send-wrap, discovery):
+
+   | Variable | Value |
+   |---|---|
+   | `MAILSVC_BRIDGE_SEND_URL` | `http://nostr-bridge:2500` (the bridge on mailcow's network) |
+   | `MAILSVC_BRIDGE_SEND_API_KEY` | the bridge's `SEND_API_KEY` (the backend's `BRIDGE_SEND_API_KEY`) |
+   | `MAILSVC_MAIL_API_BASE_URL` | the public API base clients post send-wrap to (the backend's `MAIL_API_BASE_URL`) |
+   | `MAILSVC_MAIL_DISCOVERY_RELAYS` | the backend's `MAIL_DISCOVERY_RELAYS`, if set |
 
    The service joins mailcow's Docker network (and the backend's `formstr`
    network); both must exist on the host.
