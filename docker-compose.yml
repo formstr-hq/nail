@@ -6,6 +6,8 @@ services:
       # Repo root, so the shared nostr-bridge protocol module is in context.
       context: .
       dockerfile: client/web/Dockerfile
+      # Local/dev build defaults only. The deployed image reads config at
+      # runtime from the environment below.
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-https://api.formstr.app}
         VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-wss://api.formstr.app}
@@ -16,6 +18,14 @@ services:
         # (stg.mailstr.app on staging). Unset = the app's mailstr.app default.
         VITE_BRIDGE_DOMAIN: ${VITE_BRIDGE_DOMAIN:-mailstr.app}
     container_name: mailstr-web-deploy
+    environment:
+      # Written to /output/config.js at container start, never baked.
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-https://api.formstr.app}
+      VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-wss://api.formstr.app}
+      VITE_API_CANONICAL_BASE_URL: ${VITE_API_CANONICAL_BASE_URL:-}
+      VITE_MAIL_DOMAIN: ${VITE_MAIL_DOMAIN:-mailstr.app}
+      VITE_MAILS_URL: ${VITE_MAILS_URL:-/mails}
+      VITE_BRIDGE_DOMAIN: ${VITE_BRIDGE_DOMAIN:-mailstr.app}
     volumes:
       - ${WEB_DIST_PATH:?set WEB_DIST_PATH in .env}:/output
     restart: "no"

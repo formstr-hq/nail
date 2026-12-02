@@ -44,10 +44,14 @@ formstr-backend on port 5000:
 VITE_API_PROXY_TARGET=http://localhost:5000 pnpm dev
 ```
 
-Configuration is env-driven (see `.env.example`): `VITE_API_BASE_URL`,
-`VITE_WS_BASE_URL`, `VITE_API_CANONICAL_BASE_URL`, `VITE_MAIL_DOMAIN`,
-`VITE_MAILS_URL`. Dev defaults go through the Vite proxy; production defaults
-at `https://api.formstr.app`.
+Configuration resolves at runtime in the deployed container, then from Vite env
+vars (see `.env.example`), then from defaults: `window.__MAILSTR_CONFIG__` →
+`import.meta.env.VITE_*` → built-in values. The settings are
+`VITE_API_BASE_URL`, `VITE_WS_BASE_URL`, `VITE_API_CANONICAL_BASE_URL`,
+`VITE_MAIL_DOMAIN`, `VITE_MAILS_URL`, `VITE_BRIDGE_DOMAIN`, and optional
+`VITE_PGP_KEYSERVER`. Dev defaults go through the Vite proxy; production
+defaults point at `https://api.formstr.app`. Deployment values are never baked
+into the image.
 
 ## Deployment
 
@@ -59,7 +63,9 @@ cp .env.example .env   # set WEB_DIST_PATH (and API URLs if different)
 docker compose up --build
 ```
 
-The container exits after copying — re-run it to redeploy.
+At start the container writes `/output/config.js` from its environment
+(`VITE_*`), so the same image can be deployed to different environments without
+rebuilding. The container exits after copying — re-run it to redeploy.
 
 ### External nginx
 
@@ -88,8 +94,9 @@ server {
 ```
 
 If a path other than `/mails` is ever needed, set `VITE_MAILS_URL` at build
-time — the router prefix, the prerendered shell location, and the signup
-redirects all derive from it.
+time *and* deploy time — the prerendered shell location is built at that path,
+while the router prefix and signup redirects read it at runtime. Leave it at
+`/mails` unless the nginx layout also changes.
 
 ### Backend prerequisites
 

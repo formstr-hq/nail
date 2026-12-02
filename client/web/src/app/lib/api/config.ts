@@ -1,4 +1,4 @@
-// Re-export of the shared build-time config, renamed for the mail client's
+// Re-export of the shared runtime config, renamed for the mail client's
 // URL-signing needs. NIP-98 requires the signed `u` tag to match the request
 // URL the *server* sees — which, behind the dev proxy, is the upstream one and
 // not what the browser typed — so the canonical base lives here alongside
@@ -7,8 +7,7 @@ import { config as sharedConfig } from '@/lib/config'
 
 export const config = {
   apiBaseUrl: sharedConfig.apiBaseUrl,
-  apiCanonicalBaseUrl:
-    import.meta.env.VITE_API_CANONICAL_BASE_URL ?? 'https://api.formstr.app',
+  apiCanonicalBaseUrl: sharedConfig.apiCanonicalBaseUrl,
 }
 
 /** Where to send the request. */

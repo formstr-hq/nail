@@ -2,13 +2,18 @@
 # on container run, copies the static dist to /output (bind-mount the directory
 # your nginx serves).
 #
-# Build args (baked into the bundle by Vite):
-#   VITE_API_BASE_URL   formstr-backend origin (default https://api.formstr.app)
-#   VITE_WS_BASE_URL    formstr-backend websocket origin (default wss://api.formstr.app)
+# There is no deployment config in the image. On start, the runtime stage writes
+# config.js from the container environment (same names, read at run time):
+#   VITE_API_BASE_URL   formstr-backend origin
+#   VITE_WS_BASE_URL    formstr-backend websocket origin
 #   VITE_API_CANONICAL_BASE_URL  origin the mail app signs into NIP-98 `u` tags
-#   VITE_MAIL_DOMAIN    address domain (default mailstr.app)
-#   VITE_MAILS_URL      where the mail UI lives (default /mails)
-#   VITE_BRIDGE_DOMAIN  outbound bridge domain (default mailstr.app)
+#   VITE_MAIL_DOMAIN    address domain
+#   VITE_MAILS_URL      where the mail UI lives
+#   VITE_BRIDGE_DOMAIN  outbound bridge domain
+#   VITE_PGP_KEYSERVER  optional VKS keyserver
+#
+# The ARGs below exist only as local/dev build defaults; CI must not pass
+# deployment values. Runtime env always wins.
 
 # Build context is the REPO ROOT, not client/web — the app imports the shared
 # wire protocol from nostr-bridge, which must therefore be inside the context.
@@ -58,9 +63,12 @@ ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
 
 RUN cd client/web && pnpm run build
 
-# ── Runtime stage: copy built assets to the mounted nginx directory on start ──
+# ── Runtime stage: inject env-derived config, then publish the nginx dir ──────
 FROM alpine:latest
 
 COPY --from=builder /app/client/web/dist /build-output
+COPY client/web/docker-runtime-config.sh /usr/local/bin/docker-runtime-config
+RUN chmod 0755 /usr/local/bin/docker-runtime-config
 
-CMD ["sh", "-c", "mkdir -p /output && cp -rT /build-output /output && echo 'Deployed web dist to /output'"]
+# Generate config.js before copying so a stale placeholder never ships.
+CMD ["sh", "-c", "docker-runtime-config /build-output/config.js && mkdir -p /output && cp -rT /build-output /output && echo 'Deployed web dist to /output'"]

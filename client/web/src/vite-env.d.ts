@@ -18,6 +18,8 @@ interface ImportMeta {
 }
 
 interface Window {
+  /** Runtime configuration injected by /config.js at container start. */
+  __MAILSTR_CONFIG__?: import("./lib/config").MailstrRuntimeConfig;
   nostr?: {
     getPublicKey(): Promise<string>;
     signEvent(event: object): Promise<object>;
