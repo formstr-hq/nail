@@ -29,7 +29,7 @@ const platformDomains = (process.env.PLATFORM_DOMAINS ?? "mailstr.app")
 
 const db = createDb(databaseUrl);
 try {
-  const addresses = await db("addresses").select("local_part", "domain");
+  const addresses = await db("addresses").select("local_part", "domain", "wkd_hash");
   const domains = (await db("domains").select("domain")).map((r: { domain: string }) => r.domain);
   // Rows the last import skipped or demoted still exist in the backend: probe
   // them too, in the spelling the backend stored.

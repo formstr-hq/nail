@@ -1,7 +1,6 @@
 /**
- * Turn a snapshot of the backend's address tables into the rows the mail
- * service should hold. Pure: the rules live here, the database work in
- * apply.ts.
+ * Turn a snapshot of the backend's tables into the rows the mail service
+ * should hold. Pure: the rules live here, the database work in apply.ts.
  *
  * The rules are the backend's own, as of its NIP-05 fixes, so both answer
  * every lookup the same way:
@@ -14,9 +13,14 @@
  *   the backend stays live — the exact lowercase spelling, else the oldest —
  *   and the rest are imported as revoked.
  * - Rows the mail service cannot represent (no domain, a pubkey that is not
- *   64 hex characters, an unknown domain status) are skipped, never dropped
+ *   64 hex characters, an unknown status) are skipped, never dropped
  *   silently: every one is in the report.
+ *
+ * Members, their address links and seat pools are carried over as they are
+ * (with the backend's ids), since the account API answers with them.
  */
+
+type Time = Date | string | null;
 
 export interface LegacyDomain {
   id: number;
@@ -24,8 +28,10 @@ export interface LegacyDomain {
   owner_pubkey: string;
   status: string;
   dns_token: string | null;
-  verified_at: Date | string | null;
-  created_at: Date | string | null;
+  verified_at: Time;
+  created_at: Time;
+  seats_total?: number | null;
+  seats_used?: number | null;
 }
 
 export interface LegacyNip05 {
@@ -33,18 +39,46 @@ export interface LegacyNip05 {
   pubkey: string;
   nip05: string;
   domain: string | null;
+  wkd_hash?: string | null;
+  pgp_pubkey_b64?: string | null;
 }
 
+export interface LegacyMember {
+  id: number;
+  domain_id: number;
+  pubkey: string;
+  role: string;
+  status: string;
+  nip05_id: number | null;
+  invited_by: string | null;
+  claimed_at: Time;
+  revoked_at: Time;
+  created_at: Time;
+}
+
+/** A `domain_member_addresses` row, with its member's status. */
 export interface LegacyLink {
+  id?: number;
+  member_id?: number;
   nip05_id: number;
   link_status: string;
   member_status: string;
+  claimed_at?: Time;
+  created_at?: Time;
+}
+
+export interface LegacySeatPool {
+  owner_pubkey: string;
+  seats_total: number;
+  seats_used: number;
 }
 
 export interface LegacySnapshot {
   domains: LegacyDomain[];
   nip05: LegacyNip05[];
   links: LegacyLink[];
+  members?: LegacyMember[];
+  seatPools?: LegacySeatPool[];
 }
 
 export interface PlannedDomain {
@@ -53,8 +87,10 @@ export interface PlannedDomain {
   owner_pubkey: string;
   status: "pending" | "active" | "suspended";
   dns_token: string | null;
-  verified_at: Date | string | null;
-  created_at: Date | string | null;
+  verified_at: Time;
+  created_at: Time;
+  seats_total: number;
+  seats_used: number;
 }
 
 export interface PlannedAddress {
@@ -63,6 +99,23 @@ export interface PlannedAddress {
   domain: string;
   pubkey: string;
   live: boolean;
+  wkd_hash: string | null;
+  pgp_pubkey_b64: string | null;
+  /** The backend link that holds (or last held) this address, if any. */
+  link: { legacy_link_id: number; legacy_member_id: number; claimed_at: Time; created_at: Time } | null;
+}
+
+export interface PlannedMember {
+  legacy_id: number;
+  legacy_domain_id: number;
+  pubkey: string;
+  role: "owner" | "admin" | "member";
+  status: "invited" | "active" | "revoked";
+  legacy_nip05_id: number | null;
+  invited_by: string | null;
+  claimed_at: Time;
+  revoked_at: Time;
+  created_at: Time;
 }
 
 export interface ImportReport {
@@ -70,6 +123,8 @@ export interface ImportReport {
   addresses: number;
   live: number;
   revoked: number;
+  members: number;
+  seatPools: number;
   /** Rows not imported, with why. */
   skipped: Array<{ legacy_id: number; row: string; reason: string }>;
   /** Names held live by more than one row once case is ignored. */
@@ -81,15 +136,21 @@ export interface ImportReport {
 export interface ImportPlan {
   domains: PlannedDomain[];
   addresses: PlannedAddress[];
+  members: PlannedMember[];
+  seatPools: LegacySeatPool[];
   report: ImportReport;
 }
 
 const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 const DOMAIN_STATUSES = new Set(["pending", "active", "suspended"]);
+const ROLES = new Set(["owner", "admin", "member"]);
+const MEMBER_STATUSES = new Set(["invited", "active", "revoked"]);
+
+const isHeldLink = (l: LegacyLink) => l.link_status !== "revoked" && l.member_status !== "revoked";
 
 function isHeld(links: LegacyLink[] | undefined): boolean {
   if (!links || links.length === 0) return true;
-  return links.some((l) => l.link_status !== "revoked" && l.member_status !== "revoked");
+  return links.some(isHeldLink);
 }
 
 export function planImport(snapshot: LegacySnapshot): ImportPlan {
@@ -98,6 +159,8 @@ export function planImport(snapshot: LegacySnapshot): ImportPlan {
     addresses: 0,
     live: 0,
     revoked: 0,
+    members: 0,
+    seatPools: 0,
     skipped: [],
     collisions: [],
     lowercased: [],
@@ -117,9 +180,12 @@ export function planImport(snapshot: LegacySnapshot): ImportPlan {
       dns_token: d.dns_token,
       verified_at: d.verified_at,
       created_at: d.created_at,
+      seats_total: Number(d.seats_total ?? 0),
+      seats_used: Number(d.seats_used ?? 0),
     });
   }
   report.domains = domains.length;
+  const plannedDomainIds = new Set(domains.map((d) => d.legacy_id));
 
   const linksByNip05 = new Map<number, LegacyLink[]>();
   for (const link of snapshot.links) {
@@ -137,12 +203,26 @@ export function planImport(snapshot: LegacySnapshot): ImportPlan {
       report.skipped.push({ legacy_id: n.id, row, reason: "pubkey is not 64 lowercase hex characters" });
       continue;
     }
+    const links = linksByNip05.get(n.id) ?? [];
+    // The link that holds it, else the most recent one (history).
+    const link = links.find(isHeldLink) ?? links[links.length - 1];
     candidates.push({
       legacy_nip05_id: n.id,
       local_part: n.nip05.trim().toLowerCase(),
       domain: n.domain.trim().toLowerCase(),
       pubkey: n.pubkey,
-      live: isHeld(linksByNip05.get(n.id)),
+      live: isHeld(links),
+      wkd_hash: n.wkd_hash ?? null,
+      pgp_pubkey_b64: n.pgp_pubkey_b64 ?? null,
+      link:
+        link?.id != null && link.member_id != null
+          ? {
+              legacy_link_id: link.id,
+              legacy_member_id: link.member_id,
+              claimed_at: link.claimed_at ?? null,
+              created_at: link.created_at ?? null,
+            }
+          : null,
       stored: n.nip05,
     });
   }
@@ -175,5 +255,38 @@ export function planImport(snapshot: LegacySnapshot): ImportPlan {
   report.live = addresses.filter((a) => a.live).length;
   report.revoked = report.addresses - report.live;
 
-  return { domains, addresses, report };
+  const members: PlannedMember[] = [];
+  for (const m of snapshot.members ?? []) {
+    const row = `member ${m.pubkey.slice(0, 8)} of domain ${m.domain_id}`;
+    if (!plannedDomainIds.has(m.domain_id)) {
+      report.skipped.push({ legacy_id: m.id, row, reason: "its domain was not imported" });
+      continue;
+    }
+    if (!HEX_PUBKEY.test(m.pubkey) || !ROLES.has(m.role) || !MEMBER_STATUSES.has(m.status)) {
+      report.skipped.push({ legacy_id: m.id, row, reason: `invalid pubkey, role "${m.role}" or status "${m.status}"` });
+      continue;
+    }
+    members.push({
+      legacy_id: m.id,
+      legacy_domain_id: m.domain_id,
+      pubkey: m.pubkey,
+      role: m.role as PlannedMember["role"],
+      status: m.status as PlannedMember["status"],
+      legacy_nip05_id: m.nip05_id,
+      invited_by: m.invited_by,
+      claimed_at: m.claimed_at,
+      revoked_at: m.revoked_at,
+      created_at: m.created_at,
+    });
+  }
+  report.members = members.length;
+
+  const seatPools = (snapshot.seatPools ?? []).map((p) => ({
+    owner_pubkey: p.owner_pubkey,
+    seats_total: Number(p.seats_total ?? 0),
+    seats_used: Number(p.seats_used ?? 0),
+  }));
+  report.seatPools = seatPools.length;
+
+  return { domains, addresses, members, seatPools, report };
 }

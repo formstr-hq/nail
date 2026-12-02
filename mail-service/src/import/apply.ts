@@ -5,19 +5,17 @@ import type { ImportPlan, ImportReport } from "./plan.js";
  * Write an import plan into the mail service's database.
  *
  * One transaction under an advisory lock: two imports never interleave, and
- * the lookup endpoints see the directory either before or after a run, never
- * half-way. Re-running with an unchanged backend changes nothing.
+ * the endpoints see the directory either before or after a run, never half-way.
+ * Re-running with an unchanged backend changes nothing.
  *
  * Rows that came from the backend (`legacy_*` set) follow it:
- * - a domain no longer in the backend is deleted (its addresses keep their
- *   history, with `domain_id` cleared by the foreign key);
+ * - a domain or member no longer in the backend is deleted here;
  * - an address no longer in the backend, or no longer held there, is revoked
- *   here, holder included.
+ *   here, holder included (its history is kept).
  * Rows created natively in the mail service (no `legacy_*`) are never touched.
  *
- * Every run is recorded in `import_runs` (outside the transaction, so a
- * failed run is recorded too). The lookup endpoints answer only once a run
- * has succeeded.
+ * Every run is recorded in `import_runs` (outside the transaction, so a failed
+ * run is recorded too). The lookup endpoints answer only once a run succeeded.
  */
 
 export interface ImportOutcome {
@@ -29,8 +27,13 @@ export interface ImportOutcome {
     addressesUpserted: number;
     addressesRevoked: number;
     holdersReplaced: number;
+    membersUpserted: number;
+    membersDeleted: number;
+    seatPoolsUpserted: number;
   };
 }
+
+type Changes = ImportOutcome["changes"];
 
 const IMPORT_LOCK = "mail-service:legacy-import";
 
@@ -62,26 +65,41 @@ export async function applyImport(target: Knex, plan: ImportPlan): Promise<Impor
   }
 }
 
-async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Promise<ImportOutcome["changes"]> {
-  const changes = { domainsUpserted: 0, domainsDeleted: 0, addressesUpserted: 0, addressesRevoked: 0, holdersReplaced: 0 };
+const notIn = (ids: number[]) => (ids.length ? ids : [-1]);
+
+async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Promise<Changes> {
+  const changes: Changes = {
+    domainsUpserted: 0,
+    domainsDeleted: 0,
+    addressesUpserted: 0,
+    addressesRevoked: 0,
+    holdersReplaced: 0,
+    membersUpserted: 0,
+    membersDeleted: 0,
+    seatPoolsUpserted: 0,
+  };
   const now = trx.fn.now();
 
-  // --- Domains: delete the ones the backend no longer has first, so a domain
+  // --- Domains. Delete the ones the backend no longer has first, so a domain
   // deleted and registered again (new backend id, same name) can be inserted.
-  const plannedDomainIds = plan.domains.map((d) => d.legacy_id);
+  // Their members go with them (FK cascade); their addresses keep their
+  // history with domain_id cleared.
   changes.domainsDeleted = await trx("domains")
     .whereNotNull("legacy_id")
-    .whereNotIn("legacy_id", plannedDomainIds.length ? plannedDomainIds : [-1])
+    .whereNotIn("legacy_id", notIn(plan.domains.map((d) => d.legacy_id)))
     .del();
 
   const domainIdByName = new Map<string, number>();
+  const domainIdByLegacy = new Map<number, number>();
   for (const d of plan.domains) {
     const [row] = await trx("domains")
-      .insert({ ...d, updated_at: now })
+      // The backend's created_at is nullable; ours is not.
+      .insert({ ...d, created_at: d.created_at ?? now, updated_at: now })
       .onConflict("legacy_id")
-      .merge(["domain", "owner_pubkey", "status", "dns_token", "verified_at", "updated_at"])
+      .merge(["domain", "owner_pubkey", "status", "dns_token", "verified_at", "seats_total", "seats_used", "updated_at"])
       .returning(["id", "domain"]);
     domainIdByName.set(row.domain, row.id);
+    domainIdByLegacy.set(d.legacy_id, row.id);
     changes.domainsUpserted += 1;
   }
 
@@ -89,22 +107,23 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
   // BEFORE inserting anything live, so a name that moved to a new backend row
   // never has two live rows at once (the live-name index would refuse it).
   const plannedLive = new Set(plan.addresses.filter((a) => a.live).map((a) => a.legacy_nip05_id));
-  const toRevoke: Array<{ id: number }> = await trx("addresses")
+  const staleLive: Array<{ id: number; legacy_nip05_id: number }> = await trx("addresses")
     .whereNotNull("legacy_nip05_id")
     .where("status", "active")
-    .select("id", "legacy_nip05_id")
-    .then((rows: Array<{ id: number; legacy_nip05_id: number }>) => rows.filter((r) => !plannedLive.has(r.legacy_nip05_id)));
+    .select("id", "legacy_nip05_id");
+  const toRevoke = staleLive.filter((r) => !plannedLive.has(r.legacy_nip05_id)).map((r) => r.id);
   if (toRevoke.length) {
-    const ids = toRevoke.map((r) => r.id);
-    await trx("addresses").whereIn("id", ids).update({ status: "revoked", revoked_at: now, updated_at: now });
+    await trx("addresses").whereIn("id", toRevoke).update({ status: "revoked", revoked_at: now, updated_at: now });
     await trx("address_holders")
-      .whereIn("address_id", ids)
+      .whereIn("address_id", toRevoke)
       .where("status", "active")
       .update({ status: "revoked", revoked_at: now, updated_at: now });
-    changes.addressesRevoked = ids.length;
+    changes.addressesRevoked = toRevoke.length;
   }
 
   // --- Addresses, phase 2: upsert every planned row, then make its holder match.
+  const addressIdByLegacy = new Map<number, number>();
+  const holderIdByAddress = new Map<number, number>();
   for (const a of plan.addresses) {
     const existing = await trx("addresses").where({ legacy_nip05_id: a.legacy_nip05_id }).first("id", "status");
     const fields = {
@@ -112,6 +131,8 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
       domain: a.domain,
       domain_id: domainIdByName.get(a.domain) ?? null,
       status: a.live ? "active" : "revoked",
+      wkd_hash: a.wkd_hash,
+      pgp_pubkey_b64: a.pgp_pubkey_b64,
       updated_at: now,
     };
     let addressId: number;
@@ -130,6 +151,7 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
         .returning("id");
       addressId = row.id;
     }
+    addressIdByLegacy.set(a.legacy_nip05_id, addressId);
     changes.addressesUpserted += 1;
 
     const holders: Array<{ id: number; pubkey: string; status: string }> = await trx("address_holders")
@@ -137,21 +159,98 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
       .select("id", "pubkey", "status");
     const liveHolder = holders.find((h) => h.status === "active");
     if (a.live) {
-      if (liveHolder?.pubkey === a.pubkey) continue;
-      if (liveHolder) {
-        await trx("address_holders").where({ id: liveHolder.id }).update({ status: "revoked", revoked_at: now, updated_at: now });
+      if (liveHolder?.pubkey === a.pubkey) {
+        holderIdByAddress.set(addressId, liveHolder.id);
+        continue;
       }
-      await trx("address_holders").insert({ address_id: addressId, pubkey: a.pubkey });
-      if (liveHolder) changes.holdersReplaced += 1;
+      if (liveHolder) {
+        await trx("address_holders")
+          .where({ id: liveHolder.id })
+          .update({ status: "revoked", revoked_at: now, updated_at: now, legacy_link_id: null });
+        changes.holdersReplaced += 1;
+      }
+      const [h] = await trx("address_holders").insert({ address_id: addressId, pubkey: a.pubkey }).returning("id");
+      holderIdByAddress.set(addressId, h.id);
     } else {
       if (liveHolder) {
         await trx("address_holders").where({ id: liveHolder.id }).update({ status: "revoked", revoked_at: now, updated_at: now });
       }
       // Keep who held a revoked address, as history.
-      if (!holders.some((h) => h.pubkey === a.pubkey)) {
-        await trx("address_holders").insert({ address_id: addressId, pubkey: a.pubkey, status: "revoked", revoked_at: now });
+      const own = holders.find((h) => h.pubkey === a.pubkey);
+      if (own) {
+        holderIdByAddress.set(addressId, own.id);
+      } else {
+        const [h] = await trx("address_holders")
+          .insert({ address_id: addressId, pubkey: a.pubkey, status: "revoked", revoked_at: now })
+          .returning("id");
+        holderIdByAddress.set(addressId, h.id);
       }
     }
+  }
+
+  // --- Members. Delete the ones the backend no longer has (a pending domain
+  // taken over drops the old claimant's row), then upsert the rest.
+  changes.membersDeleted = await trx("workspace_members")
+    .whereNotNull("legacy_id")
+    .whereNotIn("legacy_id", notIn(plan.members.map((m) => m.legacy_id)))
+    .del();
+
+  const memberIdByLegacy = new Map<number, number>();
+  for (const m of plan.members) {
+    const domainId = domainIdByLegacy.get(m.legacy_domain_id);
+    if (domainId == null) continue;
+    const [row] = await trx("workspace_members")
+      .insert({
+        legacy_id: m.legacy_id,
+        domain_id: domainId,
+        pubkey: m.pubkey,
+        role: m.role,
+        status: m.status,
+        address_id: m.legacy_nip05_id != null ? (addressIdByLegacy.get(m.legacy_nip05_id) ?? null) : null,
+        invited_by: m.invited_by,
+        claimed_at: m.claimed_at,
+        revoked_at: m.revoked_at,
+        created_at: m.created_at ?? now,
+        updated_at: now,
+      })
+      .onConflict("legacy_id")
+      .merge(["domain_id", "pubkey", "role", "status", "address_id", "invited_by", "claimed_at", "revoked_at", "updated_at"])
+      .returning("id");
+    memberIdByLegacy.set(m.legacy_id, row.id);
+    changes.membersUpserted += 1;
+  }
+
+  // --- Holder ↔ member links: a workspace address's holder is its member's
+  // link (the backend's domain_member_addresses row, whose id the API exposes).
+  for (const a of plan.addresses) {
+    const holderId = holderIdByAddress.get(addressIdByLegacy.get(a.legacy_nip05_id)!);
+    if (holderId == null) continue;
+    const link = a.link;
+    if (link) {
+      // The id is unique: release it from any other holder first.
+      await trx("address_holders")
+        .where({ legacy_link_id: link.legacy_link_id })
+        .whereNot({ id: holderId })
+        .update({ legacy_link_id: null });
+    }
+    await trx("address_holders")
+      .where({ id: holderId })
+      .update({
+        member_id: link ? (memberIdByLegacy.get(link.legacy_member_id) ?? null) : null,
+        legacy_link_id: link?.legacy_link_id ?? null,
+        claimed_at: link?.claimed_at ?? null,
+        // The members list orders a member's addresses by when the link was made.
+        ...(link?.created_at ? { created_at: link.created_at } : {}),
+      });
+  }
+
+  // --- Seat pools, as the backend reports them.
+  for (const p of plan.seatPools) {
+    await trx("seat_pools")
+      .insert({ ...p, updated_at: now })
+      .onConflict("owner_pubkey")
+      .merge(["seats_total", "seats_used", "updated_at"]);
+    changes.seatPoolsUpserted += 1;
   }
 
   return changes;

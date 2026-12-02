@@ -1,5 +1,7 @@
 import express from "express";
 import type { Knex } from "knex";
+import { accountRouter } from "./account/router.js";
+import { httpStorageClient, type StorageClient } from "./account/storage.js";
 import type { Config } from "./config.js";
 import { activeDomains, resolveAddress, resolveOnAnyDomain } from "./repo.js";
 import { readiness } from "./ready.js";
@@ -22,7 +24,11 @@ import { parseAddress, single, wellKnownNames } from "./resolve.js";
  * answers 503 and /health is unhealthy (see ready.ts): an empty directory
  * must make callers retry, never tell them an address does not exist.
  */
-export function createApp(db: Knex, config: Config): express.Express {
+export function createApp(
+  db: Knex,
+  config: Config,
+  deps: { storage?: StorageClient | null } = {},
+): express.Express {
   const app = express();
   const isReady = readiness(db);
 
@@ -96,6 +102,15 @@ export function createApp(db: Knex, config: Config): express.Express {
       res.status(500).json({ error: "Internal server error" });
     }
   });
+
+  // Authenticated account API (NIP-98) and the public reads that go with it.
+  const storage =
+    deps.storage !== undefined
+      ? deps.storage
+      : config.storage
+        ? httpStorageClient(config.storage.url, config.storage.serviceKey)
+        : null;
+  app.use(accountRouter(db, config, { storage, requireReady }));
 
   return app;
 }

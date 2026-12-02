@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /**
  * Parity: ask the backend and the mail service the same questions over HTTP
  * and compare the answers. This is the evidence for switching the bridge and
@@ -12,7 +13,11 @@
 export type Probe =
   | { kind: "well-known"; name: string; host?: string }
   | { kind: "resolve"; address: string }
-  | { kind: "directory" };
+  | { kind: "directory" }
+  | { kind: "check"; address: string }
+  | { kind: "served"; domain: string }
+  | { kind: "get-pubkey"; nip05: string }
+  | { kind: "wkd"; hash: string; host: string };
 
 export interface Answer {
   status: number;
@@ -28,21 +33,43 @@ export interface ProbeResult {
 }
 
 export function describeProbe(p: Probe): string {
-  if (p.kind === "well-known") return `well-known name=${p.name} host=${p.host ?? "(none)"}`;
-  if (p.kind === "resolve") return `resolve ${p.address}`;
-  return "directory";
+  switch (p.kind) {
+    case "well-known":
+      return `well-known name=${p.name} host=${p.host ?? "(none)"}`;
+    case "resolve":
+      return `resolve ${p.address}`;
+    case "directory":
+      return "directory";
+    case "check":
+      return `check ${p.address}`;
+    case "served":
+      return `served ${p.domain}`;
+    case "get-pubkey":
+      return `get-pubkey ${p.nip05}`;
+    case "wkd":
+      return `wkd ${p.hash} host=${p.host}`;
+  }
 }
 
 /** The request a probe makes, identical for both sides. */
 export function requestFor(p: Probe): { path: string; headers: Record<string, string> } {
-  if (p.kind === "well-known") {
-    return {
-      path: `/api/nip-05?name=${encodeURIComponent(p.name)}`,
-      headers: p.host ? { "x-forwarded-host": p.host } : {},
-    };
+  const q = encodeURIComponent;
+  switch (p.kind) {
+    case "well-known":
+      return { path: `/api/nip-05?name=${q(p.name)}`, headers: p.host ? { "x-forwarded-host": p.host } : {} };
+    case "resolve":
+      return { path: `/api/nip-05/resolve?address=${q(p.address)}`, headers: {} };
+    case "directory":
+      return { path: "/api/domains/managed", headers: {} };
+    case "check":
+      return { path: `/api/domains/check?address=${q(p.address)}`, headers: {} };
+    case "served":
+      return { path: `/api/domains/served?domain=${q(p.domain)}`, headers: {} };
+    case "get-pubkey":
+      return { path: `/api/nip-05/get-pubkey/${q(p.nip05)}`, headers: {} };
+    case "wkd":
+      return { path: `/api/wkd/hu/${q(p.hash)}`, headers: { "x-forwarded-host": p.host } };
   }
-  if (p.kind === "resolve") return { path: `/api/nip-05/resolve?address=${encodeURIComponent(p.address)}`, headers: {} };
-  return { path: "/api/domains/managed", headers: {} };
 }
 
 function sortedDomains(body: unknown): unknown {
@@ -59,10 +86,11 @@ export function judge(probe: Probe, backend: Answer, service: Answer): ProbeResu
 
   if (JSON.stringify(b) === JSON.stringify(s)) return { probe, backend, service, verdict: "match" };
 
-  if (probe.kind === "resolve" && b.status === 200 && s.status === 200) {
-    const bb = b.body as { pubkey?: string; address?: string };
-    const sb = s.body as { pubkey?: string; address?: string };
-    if (bb.pubkey === sb.pubkey && bb.address?.toLowerCase() === sb.address?.toLowerCase()) {
+  if ((probe.kind === "resolve" || probe.kind === "get-pubkey") && b.status === 200 && s.status === 200) {
+    const field = probe.kind === "resolve" ? "address" : "nip05";
+    const bb = b.body as Record<string, string | undefined>;
+    const sb = s.body as Record<string, string | undefined>;
+    if (bb.pubkey === sb.pubkey && bb[field]?.toLowerCase() === sb[field]?.toLowerCase()) {
       return { probe, backend, service, verdict: "note", why: "same pubkey; address echoed in a different case" };
     }
   }
@@ -75,7 +103,7 @@ export function judge(probe: Probe, backend: Answer, service: Answer): ProbeResu
  * capitalised, plus reserved and unknown names and the domain directory.
  */
 export function buildProbes(input: {
-  addresses: Array<{ local_part: string; domain: string }>;
+  addresses: Array<{ local_part: string; domain: string; wkd_hash?: string | null }>;
   extraAddresses: string[];
   domains: string[];
   platformDomains: string[];
@@ -107,7 +135,15 @@ export function buildProbes(input: {
     for (const name of variants(local)) {
       add({ kind: "well-known", name, host: domain });
       add({ kind: "resolve", address: `${name}@${domain}` });
+      add({ kind: "check", address: `${name}@${domain}` });
+      add({ kind: "get-pubkey", nip05: `${name}@${domain}` });
     }
+  }
+  for (const domain of new Set([...input.platformDomains, ...input.domains, "parity-unknown.test"])) {
+    add({ kind: "served", domain });
+  }
+  for (const a of input.addresses) {
+    if (a.wkd_hash) add({ kind: "wkd", hash: a.wkd_hash, host: a.domain });
   }
   return probes;
 }
@@ -137,11 +173,13 @@ export async function askHttp(base: string, probe: Probe, directoryKey = ""): Pr
   const { path, headers } = requestFor(probe);
   if (probe.kind === "directory" && directoryKey) headers.authorization = `Bearer ${directoryKey}`;
   const res = await fetch(base.replace(/\/$/, "") + path, { headers, signal: AbortSignal.timeout(10_000) });
-  let body: unknown = null;
+  const bytes = Buffer.from(await res.arrayBuffer());
+  let body: unknown;
   try {
-    body = await res.json();
+    body = JSON.parse(bytes.toString("utf8"));
   } catch {
-    body = "(non-JSON body)";
+    // Binary (a WKD key) or empty: compare by content.
+    body = bytes.length ? `sha256:${createHash("sha256").update(bytes).digest("hex")}` : "(empty)";
   }
   return { status: res.status, body };
 }

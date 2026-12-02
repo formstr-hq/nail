@@ -32,6 +32,44 @@ case-insensitively and are stored lowercase; a revoked address does not
 resolve; an unclaimed reserved name answers with `ADMIN_PUBKEY`; a repeated
 query parameter is a 400.
 
+## Account API
+
+The backend's authenticated NIP-05 / workspace endpoints, wire-compatible
+(same paths, status codes, error messages and fields): **dormant until the
+backend forwards to them.** Spec and decisions:
+`docs/plans/mail-service-account-api.md`.
+
+| Endpoint | Auth |
+|---|---|
+| `GET /api/nip-05/get-nip05` | NIP-98 |
+| `GET /api/domains/mine`, `GET /api/workspace/seats` | NIP-98 |
+| `GET /api/domains/:domain/dns` | NIP-98, owner |
+| `GET /api/domains/:domain/members` | NIP-98, owner/admin |
+| `POST /api/domains/:domain/members`, `DELETE …/members/:pubkey`, `DELETE …/addresses/:nip05Id` | NIP-98, owner/admin |
+| `POST /api/domains`, `DELETE /api/domains/:domain`, `POST …/rotate-token` | NIP-98 (owner for the last two) |
+| `PUT /api/wkd` | NIP-98, holder of the address |
+| `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
+
+- **NIP-98** checks match the backend's exactly. A `u` tag may also name a
+  host in `AUTH_HOSTS` (the backend's public host), so requests the backend
+  forwards with their original header still verify.
+- **Ids** are the backend's for imported rows, in responses and paths; rows
+  created here start at 10,000,000, so the two never collide.
+- **Seats** follow the backend: one pool per owner npub, a per-domain counter,
+  a conditional update so two assignments cannot take the last seat.
+- **Storage grants** (500 MiB per seat) move between owner and member in the
+  storage-plans service, best-effort as in the backend, signed with this
+  service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). Unset: the
+  move is skipped and logged.
+- **DNS view** reads the DKIM value from mailcow's Redis
+  (`MAILCOW_REDIS_HOST/PORT/PASSWORD`), best-effort; unset or unreachable, it
+  shows the backend's placeholder.
+- `MAIL_HOST`: the mailcow host workspace MX records point at (the backend's
+  `MAIL_HOST`).
+
+Not here yet: domain verification/onboarding (DKIM keys, bridge identity),
+payment fulfilment, admin endpoints, and `send-wrap` / mail discovery.
+
 ## Data model
 
 - `domains`: workspace domains and their status.
@@ -39,6 +77,8 @@ query parameter is a 400.
 - `address_holders`: the npub an address routes to. Exactly one live holder
   per address today, enforced by the database. Holders live in their own
   table so group aliases can add holders later without rewriting addresses.
+- `workspace_members`, member links on `address_holders`, `seat_pools`: the
+  workspace side of the account API (migration 003).
 - `import_runs`: every import, with its report; the directory serves only
   after one has succeeded. `legacy_id` / `legacy_nip05_id` link rows to the
   backend rows they came from.
@@ -99,9 +139,16 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    create role mailsvc_reader login password :'pw';
    grant connect on database <backend DB_NAME> to mailsvc_reader;
    grant usage on schema public to mailsvc_reader;
-   grant select on nip05, domains, domain_members, domain_member_addresses to mailsvc_reader;
+   grant select on nip05, domains, domain_members, domain_member_addresses, workspace_seat_pools to mailsvc_reader;
+   -- the backend computes seat pools for owners without one from seat orders:
+   grant select on workspace_orders to mailsvc_reader;
+   grant select (id, product, pubkey, product_id) on invoices to mailsvc_reader;
    SQL
    ```
+
+   An existing role only needs the three new grants (`workspace_seat_pools`,
+   `workspace_orders`, `invoices (...)`). Without them the import stops and
+   names them.
 
 2. **Nail's root `.env`**: add
 
@@ -112,6 +159,10 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    | `MAILSVC_ADMIN_PUBKEY` | the backend's `ADMIN_PUBKEY` |
    | `MAILSVC_DOMAIN_DIRECTORY_KEY` | the backend's `DOMAIN_DIRECTORY_KEY` |
    | `MAILSVC_LEGACY_DATABASE_URL` | `postgresql://mailsvc_reader:$READER_PW@postgres:5432/<backend DB_NAME>` |
+
+   Optional, for the account API: `MAILSVC_AUTH_HOSTS`, `MAILSVC_MAIL_HOST`,
+   `MAILSVC_STORAGE_PLANS_URL`, `MAILSVC_STORAGE_SERVICE_KEY`,
+   `MAILSVC_MAILCOW_REDIS_HOST/PORT/PASSWORD` (see "Account API").
 
    The first three are required: Compose checks the whole file, so without
    them **every** `docker compose` command in nail's root — the web deploy

@@ -57,25 +57,55 @@ suite("legacy import (real Postgres)", () => {
       t.string("dns_token");
       t.timestamp("verified_at");
       t.timestamp("created_at").defaultTo(legacy.fn.now());
+      t.integer("seats_total").notNullable().defaultTo(0);
+      t.integer("seats_used").notNullable().defaultTo(0);
     });
     await legacy.schema.createTable("nip05", (t) => {
       t.increments("id");
       t.string("pubkey").notNullable();
       t.string("nip05").notNullable();
       t.string("domain");
+      t.string("wkd_hash");
+      t.text("pgp_pubkey_b64");
       t.unique(["nip05", "domain"]);
     });
     await legacy.schema.createTable("domain_members", (t) => {
       t.increments("id");
       t.integer("domain_id").notNullable();
       t.string("pubkey").notNullable();
+      t.string("role").notNullable().defaultTo("member");
       t.string("status").notNullable();
+      t.integer("nip05_id");
+      t.string("invited_by");
+      t.timestamp("claimed_at");
+      t.timestamp("revoked_at");
+      t.timestamp("created_at").defaultTo(legacy.fn.now());
     });
     await legacy.schema.createTable("domain_member_addresses", (t) => {
       t.increments("id");
       t.integer("member_id").notNullable();
       t.integer("nip05_id").notNullable();
       t.string("status").notNullable();
+      t.timestamp("claimed_at");
+      t.timestamp("created_at").defaultTo(legacy.fn.now());
+    });
+    await legacy.schema.createTable("workspace_seat_pools", (t) => {
+      t.string("owner_pubkey").primary();
+      t.integer("seats_total").notNullable().defaultTo(0);
+      t.integer("seats_used").notNullable().defaultTo(0);
+    });
+    await legacy.schema.createTable("workspace_orders", (t) => {
+      t.increments("id");
+      t.integer("domain_id").notNullable();
+      t.integer("seats").notNullable();
+      t.string("status").notNullable();
+      t.string("owner_pubkey");
+    });
+    await legacy.schema.createTable("invoices", (t) => {
+      t.increments("id");
+      t.string("product");
+      t.string("pubkey");
+      t.integer("product_id");
     });
 
     await legacy("domains").insert([
@@ -185,5 +215,60 @@ suite("legacy import (real Postgres)", () => {
 
   it("refuses to write into the backend's database", async () => {
     await expect(assertNotLegacy(legacy)).rejects.toThrow(/backend database/);
+  });
+
+  it("carries members, their address links and PGP keys over with the backend's ids", async () => {
+    await legacy("nip05").where({ id: 2 }).update({ wkd_hash: "h-m1", pgp_pubkey_b64: "a2V5" });
+    await importOnce();
+
+    const member = await target("workspace_members").where({ legacy_id: 1 }).first("pubkey", "role", "status", "domain_id");
+    expect(member).toMatchObject({ pubkey: B, role: "member", status: "active" });
+
+    const m1 = await target("addresses").where({ legacy_nip05_id: 2 }).first("id", "wkd_hash", "pgp_pubkey_b64");
+    expect(m1).toMatchObject({ wkd_hash: "h-m1", pgp_pubkey_b64: "a2V5" });
+    const link = await target("address_holders").where({ address_id: m1.id, status: "active" }).first("member_id", "legacy_link_id");
+    const memberRow = await target("workspace_members").where({ legacy_id: 1 }).first("id");
+    expect(link.member_id).toBe(memberRow.id);
+    const legacyLink = await legacy("domain_member_addresses").where({ nip05_id: 2 }).first("id");
+    expect(link.legacy_link_id).toBe(legacyLink.id);
+    // Platform names have no member link.
+    const alice = await target("addresses").where({ legacy_nip05_id: 1 }).first("id");
+    expect(await target("address_holders").where({ address_id: alice.id }).first("member_id", "legacy_link_id")).toEqual({
+      member_id: null,
+      legacy_link_id: null,
+    });
+  });
+
+  it("deletes a member the backend deleted", async () => {
+    await importOnce();
+    await legacy("domain_member_addresses").where({ member_id: 2 }).del();
+    await legacy("domain_members").where({ id: 2 }).del();
+    const outcome = await importOnce();
+    expect(outcome.changes.membersDeleted).toBe(1);
+    expect(await target("workspace_members").where({ legacy_id: 2 }).first()).toBeUndefined();
+  });
+
+  it("imports seat pools as the backend reports them, computing the seed for owners without one", async () => {
+    const C = "c".repeat(64);
+    const D = "d".repeat(64);
+    // A pooled owner: the row as it is.
+    await legacy("workspace_seat_pools").insert({ owner_pubkey: OWNER, seats_total: 10, seats_used: 3 });
+    // An unpooled owner: legacy per-domain counters + an active order whose
+    // domain is gone (owned directly).
+    await legacy("domains").insert({ id: 3, domain: "c.test", owner_pubkey: C, status: "active", seats_total: 2, seats_used: 1 });
+    await legacy("workspace_orders").insert({ domain_id: 999, seats: 5, status: "active", owner_pubkey: C });
+    // An owner known only through an old order's invoice (no owner recorded).
+    const [order] = await legacy("workspace_orders").insert({ domain_id: 998, seats: 4, status: "active", owner_pubkey: null }).returning("id");
+    await legacy("invoices").insert({ product: "workspace", pubkey: D, product_id: order.id });
+    // An inactive order counts for nothing.
+    await legacy("workspace_orders").insert({ domain_id: 997, seats: 50, status: "inactive", owner_pubkey: C });
+
+    await importOnce();
+    const pools = await target("seat_pools").orderBy("owner_pubkey").select("owner_pubkey", "seats_total", "seats_used");
+    expect(pools).toEqual([
+      { owner_pubkey: OWNER, seats_total: 10, seats_used: 3 },
+      { owner_pubkey: C, seats_total: 7, seats_used: 1 },
+      { owner_pubkey: D, seats_total: 4, seats_used: 0 },
+    ]);
   });
 });

@@ -57,6 +57,18 @@ services:
       - DOMAIN_DIRECTORY_KEY=${MAILSVC_DOMAIN_DIRECTORY_KEY:-}
       # Only the import command uses it: a read-only role on the backend DB.
       - LEGACY_DATABASE_URL=${MAILSVC_LEGACY_DATABASE_URL:-}
+      # Account API (all optional; see mail-service/README.md, "Account API"):
+      # public hosts a NIP-98 `u` tag may name (the backend's, when it forwards),
+      - AUTH_HOSTS=${MAILSVC_AUTH_HOSTS:-}
+      # the mailcow host workspace MX records point at (the backend's MAIL_HOST),
+      - MAIL_HOST=${MAILSVC_MAIL_HOST:-}
+      # storage-plans + this service's own key, for moving seat storage grants,
+      - STORAGE_PLANS_URL=${MAILSVC_STORAGE_PLANS_URL:-}
+      - STORAGE_SERVICE_KEY=${MAILSVC_STORAGE_SERVICE_KEY:-}
+      # mailcow's Redis, read-only, for the DKIM record in the DNS view.
+      - MAILCOW_REDIS_HOST=${MAILSVC_MAILCOW_REDIS_HOST:-}
+      - MAILCOW_REDIS_PORT=${MAILSVC_MAILCOW_REDIS_PORT:-6379}
+      - MAILCOW_REDIS_PASSWORD=${MAILSVC_MAILCOW_REDIS_PASSWORD:-}
     ports:
       # Loopback only: nothing outside the host reads it yet.
       - "127.0.0.1:5070:5070"
