@@ -64,6 +64,18 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.sha }}
 
+      # Exercise the same config check used before aliases move.
+      - name: Verify pushed revision label
+        run: |
+          set -euo pipefail
+          ref="$REGISTRY/$IMAGE_NAMESPACE/${{ matrix.image }}:$GITHUB_SHA"
+          revision=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' \
+            | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+          if [ "$revision" != "$GITHUB_SHA" ]; then
+            echo "::error::${{ matrix.image }} reports revision '$revision', expected '$GITHUB_SHA'"
+            exit 1
+          fi
+
   promote:
     name: promote aliases
     needs: build
