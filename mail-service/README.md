@@ -284,8 +284,14 @@ in the backend's database.
 Once the backend forwards to this service, writes land here only. To hand
 NIP-05 / workspace management back to the backend without losing them:
 
-1. Stop writes: put the backend's forwarding release back out of service
-   (or block the account endpoints) so nothing changes mid-export.
+1. Drain, then stop writes. Paid orders still on their way here must arrive
+   first: on the backend database,
+   `select order_ref, attempts, last_error from mail_service_outbox where status = 'pending';`
+   must be empty (a row that keeps failing was alerted; resolve it, or
+   provision it by hand after the rollback). Then unset the backend's
+   `MAIL_SERVICE_URL` and restart it: it stops forwarding and reads its own
+   tables. Name holds for open orders are not exported; an order paid after
+   the rollback is provisioned by the backend as before.
 2. Export this service's state into the backend's tables — one transaction,
    all or nothing:
 
@@ -300,8 +306,7 @@ NIP-05 / workspace management back to the backend without losing them:
    backend's revoked links; domains and members deleted here are deleted
    there (`export_tombstones`); rows this service does not know are left
    alone; the backend's id sequences move past every id written.
-3. Deploy the backend release that reads its own tables, and point the
-   bridge and nginx back at it.
+3. Point the bridge and nginx back at the backend if they were moved.
 4. Parity (backend vs this service) must show 0 differences.
 
 Proven locally: after a stretch of post-switch changes, the backend's real
