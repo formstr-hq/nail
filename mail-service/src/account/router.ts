@@ -15,6 +15,7 @@ import { consumeSeat, domainSeats, ensurePool, ownerSeats, recountOwnerSeats, re
 import { reconcileMemberGrants, type StorageClient } from "./storage.js";
 import { heldNip05Rows, internalRouter, reservedByOther } from "./internal.js";
 import { mailRouter } from "./mail.js";
+import { recordTombstone } from "../import/export.js";
 import { verifyDomain, type TxtResolver } from "./verify.js";
 
 /**
@@ -228,6 +229,7 @@ export function accountRouter(
       if (domain) {
         await db.transaction(async (trx) => {
           await ensurePool(trx, domain.owner_pubkey);
+          await recordTombstone(trx, "domains", exposeId(domain.legacy_id, domain.id));
           await trx("domains").where({ id: domain.id }).del();
           await recountOwnerSeats(trx, domain.owner_pubkey);
         });
@@ -570,7 +572,13 @@ export function accountRouter(
         const token = newDnsToken();
         await db.transaction(async (trx) => {
           if (existing.owner_pubkey !== caller) {
-            await trx("workspace_members").where({ domain_id: existing.id, pubkey: existing.owner_pubkey }).del();
+            const previous = await trx("workspace_members")
+              .where({ domain_id: existing.id, pubkey: existing.owner_pubkey })
+              .first("id", "legacy_id");
+            if (previous) {
+              await recordTombstone(trx, "domain_members", exposeId(previous.legacy_id, previous.id));
+              await trx("workspace_members").where({ id: previous.id }).del();
+            }
           }
           // A takeover is a new claim: the old claimant's counters must not
           // seed the new owner's pool.
@@ -619,6 +627,7 @@ export function accountRouter(
         // Store the pool while this domain's counters still exist: seeded
         // after the delete, the owner would lose the seats counted here.
         await ensurePool(trx, domain.owner_pubkey);
+        await recordTombstone(trx, "domains", exposeId(domain.legacy_id, domain.id));
         await trx("domains").where({ id: domain.id }).del();
         await recountOwnerSeats(trx, domain.owner_pubkey);
       });

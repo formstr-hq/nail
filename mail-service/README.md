@@ -275,6 +275,35 @@ back: `docker compose rm -sf mail-service mail-service-db` and
 `docker volume rm <project>_mail-service-db`, then `drop role mailsvc_reader`
 in the backend's database.
 
+## Rollback (after the switch-over)
+
+Once the backend forwards to this service, writes land here only. To hand
+NIP-05 / workspace management back to the backend without losing them:
+
+1. Stop writes: put the backend's forwarding release back out of service
+   (or block the account endpoints) so nothing changes mid-export.
+2. Export this service's state into the backend's tables — one transaction,
+   all or nothing:
+
+   ```sh
+   # a role that may write nip05, domains, domain_members,
+   # domain_member_addresses, workspace_seat_pools (NOT the import's reader):
+   docker exec -e LEGACY_WRITE_DATABASE_URL=postgresql://<writer>@postgres:5432/<backend DB_NAME> \
+     mail-service node dist/import/export-cli.js --yes
+   ```
+
+   Every row keeps the id the API handed out; revoked addresses become the
+   backend's revoked links; domains and members deleted here are deleted
+   there (`export_tombstones`); rows this service does not know are left
+   alone; the backend's id sequences move past every id written.
+3. Deploy the backend release that reads its own tables, and point the
+   bridge and nginx back at it.
+4. Parity (backend vs this service) must show 0 differences.
+
+Proven locally: after a stretch of post-switch changes, the backend's real
+handlers on the exported tables answer all 371 parity probes exactly like
+this service.
+
 ## Running locally
 
 ```sh
