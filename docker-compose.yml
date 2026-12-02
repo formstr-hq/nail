@@ -19,3 +19,58 @@ services:
     volumes:
       - ${WEB_DIST_PATH:?set WEB_DIST_PATH in .env}:/output
     restart: "no"
+  # Mail service: mailstr's address directory (NIP-05 records, workspace
+  # domains), with its own Postgres. See mail-service/README.md, "Deploying".
+  # Settings come from this directory's .env (MAILSVC_*). It shares nail's
+  # Compose project, never mailcow's: mailcow's update.sh runs
+  # `up -d --remove-orphans` in its own project and would delete it there.
+  mail-service-db:
+    image: postgres:17
+    container_name: mail-service-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=mailsvc
+      - POSTGRES_PASSWORD=${MAILSVC_DB_PASSWORD:?set MAILSVC_DB_PASSWORD in .env}
+      - POSTGRES_DB=mailsvc
+    volumes:
+      - mail-service-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mailsvc -d mailsvc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - mail-service
+
+  mail-service:
+    build: ./mail-service
+    container_name: mail-service
+    restart: unless-stopped
+    depends_on:
+      mail-service-db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://mailsvc:${MAILSVC_DB_PASSWORD}@mail-service-db:5432/mailsvc
+      - PORT=5070
+      - PLATFORM_DOMAINS=${MAILSVC_PLATFORM_DOMAINS:?set MAILSVC_PLATFORM_DOMAINS in .env (the backend's PLATFORM_DOMAINS)}
+      - ADMIN_PUBKEY=${MAILSVC_ADMIN_PUBKEY:?set MAILSVC_ADMIN_PUBKEY in .env (the backend's ADMIN_PUBKEY)}
+      - DOMAIN_DIRECTORY_KEY=${MAILSVC_DOMAIN_DIRECTORY_KEY:-}
+      # Only the import command uses it: a read-only role on the backend DB.
+      - LEGACY_DATABASE_URL=${MAILSVC_LEGACY_DATABASE_URL:-}
+    ports:
+      # Loopback only: nothing outside the host reads it yet.
+      - "127.0.0.1:5070:5070"
+    networks:
+      - mail-service
+      # The backend's network: its Postgres (`postgres`) for the import, its
+      # API (`formstr-backend`) for parity.
+      - formstr
+
+volumes:
+  mail-service-db:
+
+networks:
+  mail-service:
+    driver: bridge
+  formstr:
+    external: true
