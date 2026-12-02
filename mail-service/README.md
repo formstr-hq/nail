@@ -78,16 +78,81 @@ address in another case (`Carol@` from a legacy backend row) is reported as a
 note, not a difference. `PARITY_CONCURRENCY` (default 4) bounds the load;
 `DOMAIN_DIRECTORY_KEY` if the directory needs it.
 
-## Running
+## Deploying
+
+The service and its own Postgres run from `docker-compose.yml` in this
+directory, as their own Compose project (`mail-service`). On the mail host,
+always run it from here with the `.env` next to it, never through mailcow's
+compose or `.env`. mailcow's `.env` sets `COMPOSE_PROJECT_NAME=mailcowdockerized`,
+which would pull these containers into mailcow's project, and mailcow's
+`update.sh` (`up -d --remove-orphans`) would then delete them.
+
+Prerequisites: the backend runs on the same host in Docker, on the external
+`formstr` network (its Postgres reachable as `postgres`, its API as
+`formstr-backend:5000`).
+
+1. **Read-only role for the import**, in the backend's database:
+
+   ```sh
+   READER_PW=$(openssl rand -hex 24)
+   docker exec -i formstr-postgres psql -U <backend DB_USER> -d <backend DB_NAME> -v pw="$READER_PW" <<'SQL'
+   create role mailsvc_reader login password :'pw';
+   grant connect on database <backend DB_NAME> to mailsvc_reader;
+   grant usage on schema public to mailsvc_reader;
+   grant select on nip05, domains, domain_members, domain_member_addresses to mailsvc_reader;
+   SQL
+   ```
+
+2. **`.env`**: `cp .env.example .env`, then set:
+
+   | Variable | Value |
+   |---|---|
+   | `PLATFORM_DOMAINS` | the backend's `PLATFORM_DOMAINS` |
+   | `ADMIN_PUBKEY` | the backend's `ADMIN_PUBKEY` |
+   | `DOMAIN_DIRECTORY_KEY` | the backend's `DOMAIN_DIRECTORY_KEY` |
+   | `LEGACY_DATABASE_URL` | `postgresql://mailsvc_reader:$READER_PW@postgres:5432/<backend DB_NAME>` |
+   | `MAILSVC_DB_PASSWORD` | new: `openssl rand -hex 24` |
+
+   `chmod 600 .env`. Only these reach the container (`DATABASE_URL` and `PORT`
+   are set by the compose file).
+
+3. **Start.** It reports *not ready* until the first import:
+
+   ```sh
+   docker compose up -d --build
+   curl -s -i localhost:5070/health      # 503 {"ok":false,"ready":false}
+   ```
+
+4. **Import** (read-only on the backend; safe to repeat):
+
+   ```sh
+   docker exec mail-service node dist/import/cli.js
+   curl -s localhost:5070/health         # {"ok":true,"ready":true}
+   ```
+
+5. **Parity**: must end with `0 differences`:
+
+   ```sh
+   docker exec -e BACKEND_URL=http://formstr-backend:5000 -e SERVICE_URL=http://localhost:5070 \
+     -e PARITY_CONCURRENCY=2 mail-service node dist/parity/cli.js
+   ```
+
+There is no scheduled sync: when addresses change in the backend, re-run steps
+4 and 5. To update: pull this repo, then `docker compose up -d --build`
+(migrations run on start). To roll back: `docker compose down -v`, then
+`drop role mailsvc_reader` in the backend's database.
+
+## Running locally
 
 ```sh
-cp .env.example .env    # set DATABASE_URL to the service's own Postgres
+cp .env.example .env    # set DATABASE_URL to a local Postgres for the service
 pnpm install
-pnpm dev                # applies migrations on start, then listens on :5070
+pnpm dev                # loads .env, applies migrations, listens on :5070
 ```
 
-Migrations are additive and run on start (`pnpm migrate` / `pnpm migrate down`
-run them by hand).
+`pnpm dev`, `pnpm migrate`, `pnpm import:legacy` and `pnpm parity` all load
+`.env` when it exists. Migrations are additive and run on start
+(`pnpm migrate` / `pnpm migrate down` run them by hand).
 
 ## Tests
 

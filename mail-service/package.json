@@ -6,10 +6,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "dev": "tsx src/index.ts",
-    "migrate": "tsx src/migrate.ts",
-    "import:legacy": "tsx src/import/cli.ts",
-    "parity": "tsx src/parity/cli.ts",
+    "dev": "tsx --env-file-if-exists=.env src/index.ts",
+    "migrate": "tsx --env-file-if-exists=.env src/migrate.ts",
+    "import:legacy": "tsx --env-file-if-exists=.env src/import/cli.ts",
+    "parity": "tsx --env-file-if-exists=.env src/parity/cli.ts",
     "test": "vitest run"
   },
   "dependencies": {
