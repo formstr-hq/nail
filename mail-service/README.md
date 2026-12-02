@@ -59,8 +59,9 @@ backend forwards to them.** Spec and decisions:
   a conditional update so two assignments cannot take the last seat.
 - **Storage grants** (500 MiB per seat) move between owner and member in the
   storage-plans service, best-effort as in the backend, signed with this
-  service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). Unset: the
-  move is skipped and logged.
+  service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). That key's
+  npub **must be registered in the storage orchestrator's `service_account`
+  table** (Deploying, step 6). Unset: the move is skipped and logged.
 - **DNS view** reads the DKIM value from mailcow's Redis
   (`MAILCOW_REDIS_HOST/PORT/PASSWORD`), best-effort; unset or unreachable, it
   shows the backend's placeholder.
@@ -190,6 +191,28 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    docker exec -e BACKEND_URL=http://formstr-backend:5000 -e SERVICE_URL=http://localhost:5070 \
      -e PARITY_CONCURRENCY=2 mail-service node dist/parity/cli.js
    ```
+
+6. **Storage service key** (for moving seat storage grants; without it the
+   moves are skipped and logged). The mail service signs its storage-plans
+   calls with **its own key**, which the storage orchestrator must know:
+
+   ```sh
+   # a) generate the key pair (prints the nsec once — keep it only in .env)
+   docker exec mail-service node -e "const p=require('nostr-tools/pure'),n=require('nostr-tools/nip19');const sk=p.generateSecretKey();console.log(n.nsecEncode(sk));console.log(n.npubEncode(p.getPublicKey(sk)))"
+
+   # b) register the npub in the orchestrator's service_account table — on the
+   #    orchestrator host, in its repo's packages/db, with db-api's DATABASE_URL:
+   npm run register:service -- <npub> --label mail-service
+
+   # c) nail's root .env, then recreate the container
+   MAILSVC_STORAGE_PLANS_URL=<the backend's BLOSSOM_URL>
+   MAILSVC_STORAGE_SERVICE_KEY=<the nsec from a>
+   docker compose up -d mail-service
+   ```
+
+   Revoke it later with `npm run register:service -- <npub> --disable`.
+   Only the npub is stored in the orchestrator; the nsec lives only in this
+   `.env`.
 
 There is no scheduled sync: when addresses change in the backend, re-run steps
 4 and 5. To update: pull nail, then `docker compose up -d --build mail-service`

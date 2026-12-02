@@ -109,17 +109,21 @@ unchanged.
    backend computes one from `domains` plus active `workspace_orders` and
    `invoices`. To import that exactly, the read-only role needs SELECT on
    `workspace_orders` and on `invoices (product, pubkey, product_id)` too.
-2. **The DNS view reads DKIM keys from mailcow's Redis.** The mail service
+2. **The DNS view reads DKIM keys from mailcow's Redis.** **Decided:** the
+   mail service joins mailcow's network (it will also write DKIM keys when it
+   owns domain onboarding). The mail service
    would need the Redis host/password and to join mailcow's Docker network
    (read-only use; writing keys is the onboarding PR). Best-effort in the
    backend too: without Redis the DKIM record shows the same placeholder the
    backend shows when Redis is unreachable.
 3. **Storage-plans authenticates its callers.** The backend signs NIP-98
    requests with its `SERVICE_IDENTITY`, and the storage orchestrator only
-   accepts keys enabled in its `service_account` table. The mail service needs
-   either its own key registered there (recommended: separately revocable) or
-   a copy of the backend's. Without one, grant moves are skipped and logged —
-   best-effort, as they are today.
+   accepts keys enabled in its `service_account` table. **Decided:** the mail
+   service gets its own key, and its npub must be **registered in the
+   orchestrator's `service_account` table** before deploy
+   (`npm run register:service -- <npub> --label mail-service` in the
+   orchestrator's `packages/db`; README "Deploying", step 6). Without it,
+   grant moves are skipped and logged — best-effort, as they are today.
 
 ## Tests
 
