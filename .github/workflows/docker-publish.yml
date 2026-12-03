@@ -2,12 +2,11 @@ name: Docker publish
 
 # Builds every image component with the full commit SHA as an immutable tag.
 # Pushes to dev also promote stg; pushes to main/master promote prod. The
-# ci-cd-test branch is a temporary build-only target used while rolling out the
-# deployer; remove it once the workflow is stable on dev/main.
+
 
 on:
   push:
-    branches: [dev, main, master, ci-cd-test]
+    branches: [dev, main, master]
   workflow_dispatch:
 
 permissions:
