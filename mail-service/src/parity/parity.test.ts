@@ -64,7 +64,7 @@ describe("buildProbes", () => {
         "parity-unknown-name@mailstr.app",
       ]),
     );
-    expect(probes[0]).toEqual({ kind: "directory" });
+    expect(probes.slice(0, 2)).toEqual([{ kind: "directory" }, { kind: "discovery" }]);
     expect(new Set(probes.map((p) => JSON.stringify(p))).size).toBe(probes.length);
   });
 });

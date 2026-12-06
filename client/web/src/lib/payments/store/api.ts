@@ -21,6 +21,8 @@ export interface VerifyBody {
   pubkey?: string
   /** Seat packs. The seat count is never sent: the store catalog decides it. */
   domain?: string
+  /** The name hold made before the store sheet opened (mailboxes). */
+  holdId?: number
 }
 
 export type VerifyResult =
@@ -29,6 +31,22 @@ export type VerifyResult =
 
 export function verifyPurchase(signer: Nip98Signer, body: VerifyBody): Promise<VerifyResult> {
   return request<VerifyResult>('/api/store/verify', { body, signer })
+}
+
+/**
+ * Hold a mailbox name before the store sheet opens, so the charge always finds
+ * its name. `holdId` is null when the backend has nothing to hold.
+ */
+export function holdName(
+  signer: Nip98Signer,
+  body: { platform: StorePlatform; productId: string; nip05: string },
+): Promise<{ holdId: number | null }> {
+  return request<{ holdId: number | null }>('/api/store/hold', { body, signer })
+}
+
+/** The sheet was closed without buying: let the held name go. */
+export function releaseHold(signer: Nip98Signer, holdId: number): Promise<unknown> {
+  return request('/api/store/hold/release', { body: { holdId }, signer })
 }
 
 export interface SeatPack {

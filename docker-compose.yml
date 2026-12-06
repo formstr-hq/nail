@@ -67,6 +67,32 @@ services:
       - DOMAIN_DIRECTORY_KEY=${MAILSVC_DOMAIN_DIRECTORY_KEY:-}
       # Only the import command uses it: a read-only role on the backend DB.
       - LEGACY_DATABASE_URL=${MAILSVC_LEGACY_DATABASE_URL:-}
+      # Account API (all optional; see mail-service/README.md, "Account API"):
+      # public hosts a NIP-98 `u` tag may name (the backend's, when it forwards),
+      - AUTH_HOSTS=${MAILSVC_AUTH_HOSTS:-}
+      # the mailcow host workspace MX records point at (the backend's MAIL_HOST),
+      - MAIL_HOST=${MAILSVC_MAIL_HOST:-}
+      # storage-plans + this service's own key, for moving seat storage grants,
+      - STORAGE_PLANS_URL=${MAILSVC_STORAGE_PLANS_URL:-}
+      - STORAGE_SERVICE_KEY=${MAILSVC_STORAGE_SERVICE_KEY:-}
+      # mailcow's Redis: domain verification writes the DKIM signing key there
+      # (rspamd reads it), and the DNS view reads it. On mailcow's network the
+      # host is `redis-mailcow`; the password is REDISPASS in mailcow.conf.
+      - MAILCOW_REDIS_HOST=${MAILSVC_MAILCOW_REDIS_HOST:-}
+      - MAILCOW_REDIS_PORT=${MAILSVC_MAILCOW_REDIS_PORT:-6379}
+      - MAILCOW_REDIS_PASSWORD=${MAILSVC_MAILCOW_REDIS_PASSWORD:-}
+      # Sending: send-wrap forwards clients' sealed mail to the bridge's
+      # /v1/relay (on mailcow's network: http://nostr-bridge:2500) with the
+      # bridge's SEND_API_KEY; discovery advertises this API's public URL.
+      - BRIDGE_SEND_URL=${MAILSVC_BRIDGE_SEND_URL:-}
+      - BRIDGE_SEND_API_KEY=${MAILSVC_BRIDGE_SEND_API_KEY:-}
+      - MAIL_API_BASE_URL=${MAILSVC_MAIL_API_BASE_URL:-}
+      - MAIL_DISCOVERY_RELAYS=${MAILSVC_MAIL_DISCOVERY_RELAYS:-wss://relay.primal.net,wss://nos.lol}
+      # Payment handoff: the bearer key the backend uses for /internal/*
+      # (empty = those routes refuse everything).
+      - INTERNAL_KEY=${MAILSVC_INTERNAL_KEY:-}
+      # Resolvers for domain verification (public by default).
+      - VERIFY_DNS_SERVERS=${MAILSVC_VERIFY_DNS_SERVERS:-1.1.1.1,8.8.8.8,9.9.9.9}
     ports:
       # Loopback only: nothing outside the host reads it yet.
       - "127.0.0.1:5070:5070"
@@ -75,6 +101,9 @@ services:
       # The backend's network: its Postgres (`postgres`) for the import, its
       # API (`formstr-backend`) for parity.
       - formstr
+      # mailcow's network: its Redis (`redis-mailcow`) for DKIM keys, and the
+      # bridge (`nostr-bridge`) for send-wrap.
+      - mailcow
 
 volumes:
   mail-service-db:
@@ -84,3 +113,7 @@ networks:
     driver: bridge
   formstr:
     external: true
+  mailcow:
+    external: true
+    # mailcow's network is <COMPOSE_PROJECT_NAME>_mailcow-network.
+    name: ${MAILSVC_MAILCOW_NETWORK:-mailcowdockerized_mailcow-network}

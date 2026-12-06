@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-vi.mock('./api', () => ({ verifyPurchase: vi.fn() }))
-vi.mock('./iap', () => ({ buy: vi.fn(), drainPending: vi.fn(), restore: vi.fn() }))
+vi.mock('./api', () => ({ verifyPurchase: vi.fn(), holdName: vi.fn(), releaseHold: vi.fn() }))
+vi.mock('./iap', () => ({ buy: vi.fn(), drainPending: vi.fn(), restore: vi.fn(), currentPlatform: () => 'google' }))
 
-import { verifyPurchase } from './api'
+import { holdName, releaseHold, verifyPurchase } from './api'
+import { ApiError } from '../http'
 import { buy, drainPending, restore } from './iap'
 import { completePurchase, purchase, restorePurchases, sweepPending } from './flow'
 import { recallIntent } from './intents'
@@ -72,11 +73,55 @@ describe('completePurchase', () => {
 })
 
 describe('purchase', () => {
-  it('returns cancelled when the buyer closes the store sheet, and forgets the intent', async () => {
+  beforeEach(() => {
+    vi.mocked(holdName).mockResolvedValue({ holdId: 7 })
+    vi.mocked(releaseHold).mockResolvedValue({})
+  })
+
+  it('returns cancelled when the buyer closes the store sheet, forgets the intent and releases the hold', async () => {
     vi.mocked(buy).mockResolvedValue(null)
     expect(await purchase(signer, 'mailbox_base', { nip05: 'alice' })).toEqual({ status: 'cancelled' })
     expect(verify).not.toHaveBeenCalled()
     expect(recallIntent('mailbox_base')).toBeUndefined()
+    expect(releaseHold).toHaveBeenCalledWith(signer, 7)
+  })
+
+  it('holds the name before the store sheet opens and verifies against that hold', async () => {
+    const p = pending('mailbox_base')
+    vi.mocked(buy).mockImplementation(async () => {
+      // The hold exists, and is remembered, before the store can charge.
+      expect(holdName).toHaveBeenCalledWith(signer, { platform: 'google', productId: 'mailbox_base', nip05: 'alice' })
+      expect(recallIntent('mailbox_base')).toEqual({ nip05: 'alice', holdId: 7 })
+      return p
+    })
+    verify.mockResolvedValue({ status: 'provisioned', address: 'alice@mailstr.app' })
+    expect(await purchase(signer, 'mailbox_base', { nip05: 'alice' })).toEqual({ status: 'paid' })
+    expect(verify.mock.calls[0][1]).toMatchObject({ nip05: 'alice', holdId: 7 })
+  })
+
+  it('never opens the store sheet for a name that cannot be held', async () => {
+    vi.mocked(holdName).mockRejectedValue(new ApiError(409, 'This address is already taken.'))
+    expect(await purchase(signer, 'mailbox_base', { nip05: 'alice' })).toMatchObject({ status: 'unavailable' })
+    vi.mocked(holdName).mockRejectedValue(new ApiError(503, 'unavailable'))
+    expect(await purchase(signer, 'mailbox_base', { nip05: 'alice' })).toMatchObject({ status: 'unavailable' })
+    expect(buy).not.toHaveBeenCalled()
+  })
+
+  it('carries on without a hold against a backend that has none (404) or nothing to hold', async () => {
+    vi.mocked(buy).mockResolvedValue(pending('mailbox_base'))
+    verify.mockResolvedValue({ status: 'provisioned' })
+    vi.mocked(holdName).mockRejectedValueOnce(new ApiError(404, 'Not found')).mockResolvedValueOnce({ holdId: null })
+    for (let i = 0; i < 2; i++) {
+      expect(await purchase(signer, 'mailbox_base', { nip05: 'alice' })).toEqual({ status: 'paid' })
+      expect(verify.mock.calls[i][1]).not.toHaveProperty('holdId')
+    }
+  })
+
+  it('holds nothing for seat packs', async () => {
+    vi.mocked(buy).mockResolvedValue(pending('workspace_seats_1'))
+    verify.mockResolvedValue({ status: 'provisioned', seats: 1 })
+    await purchase(signer, 'workspace_seats_1', { domain: 'acme.com' })
+    expect(holdName).not.toHaveBeenCalled()
   })
 
   it('remembers the intent until the purchase is confirmed', async () => {
