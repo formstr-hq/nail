@@ -34,7 +34,8 @@ Same checks as the backend's `validateNostrAuth`: `Authorization: Nostr
 on POST/PUT/PATCH) equal to sha256(JSON body), id and Schnorr signature valid.
 
 One difference, required for the proxy step: the `u` tag may name any host in
-`AUTH_HOSTS` (default: the service's own host). The backend will forward the
+`AUTH_HOSTS` (empty unless configured; set it to the backend's public host(s)
+before the proxy is enabled). The backend will forward the
 client's original header unchanged, so the signed URL is the backend's public
 one (`api.formstr.app/...`). Accepting it is safe because the signature still
 binds method, path, query, body and a 60 s window; the host list only says
