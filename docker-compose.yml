@@ -67,8 +67,9 @@ services:
       - DOMAIN_DIRECTORY_KEY=${MAILSVC_DOMAIN_DIRECTORY_KEY:-}
       # Only the import command uses it: a read-only role on the backend DB.
       - LEGACY_DATABASE_URL=${MAILSVC_LEGACY_DATABASE_URL:-}
-      # Account API (all optional; see mail-service/README.md, "Account API"):
-      # public hosts a NIP-98 `u` tag may name (the backend's, when it forwards),
+      # Account API (see mail-service/README.md, "Account API"). AUTH_HOSTS is
+      # required once the backend proxies: it lists the public hostnames a
+      # forwarded NIP-98 `u` tag may name (bare hosts, comma-separated).
       - AUTH_HOSTS=${MAILSVC_AUTH_HOSTS:-}
       # the mailcow host workspace MX records point at (the backend's MAIL_HOST),
       - MAIL_HOST=${MAILSVC_MAIL_HOST:-}

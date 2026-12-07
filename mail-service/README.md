@@ -56,8 +56,12 @@ backend forwards to them.** Spec and decisions:
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
 
 - **NIP-98** checks match the backend's exactly. A `u` tag may also name a
-  host in `AUTH_HOSTS` (the backend's public host), so requests the backend
-  forwards with their original header still verify.
+  host in `AUTH_HOSTS`. **Before enabling the backend proxy, set
+  `MAILSVC_AUTH_HOSTS` to the backend's public hostname(s)** (bare hosts, not
+  URLs): the backend forwards clients' headers unchanged, and a signed
+  `api.formstr.app/...` URL is otherwise rejected as a host mismatch. Empty
+  `AUTH_HOSTS` is safe for direct/local use but makes every proxied
+  authenticated request a 401.
 - **Ids** are the backend's for imported rows, in responses and paths; rows
   created here start at 10,000,000, so the two never collide.
 - **Seats** follow the backend: one pool per owner npub, a per-domain counter,
@@ -195,8 +199,9 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    | `MAILSVC_ADMIN_PUBKEY` | the backend's `ADMIN_PUBKEY` |
    | `MAILSVC_DOMAIN_DIRECTORY_KEY` | the backend's `DOMAIN_DIRECTORY_KEY` |
    | `MAILSVC_LEGACY_DATABASE_URL` | `postgresql://mailsvc_reader:$READER_PW@postgres:5432/<backend DB_NAME>` |
+   | `MAILSVC_AUTH_HOSTS` | the backend's public hostname(s), e.g. `api.formstr.app` — **required once the backend proxies** |
 
-   Optional, for the account API: `MAILSVC_AUTH_HOSTS`, `MAILSVC_MAIL_HOST`,
+   Remaining account API settings: `MAILSVC_MAIL_HOST`,
    `MAILSVC_STORAGE_PLANS_URL`, `MAILSVC_STORAGE_SERVICE_KEY`,
    `MAILSVC_VERIFY_DNS_SERVERS` (see "Account API"), and for domain
    verification's DKIM keys:
