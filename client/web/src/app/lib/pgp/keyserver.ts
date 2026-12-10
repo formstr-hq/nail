@@ -1,3 +1,4 @@
+import { config } from '@/lib/config'
 import { validatePublicKey } from './openpgp'
 
 /**
@@ -21,10 +22,8 @@ import { validatePublicKey } from './openpgp'
  * lookup-only; a hit here just means the correspondent chose to publish there.
  */
 
-const DEFAULT_KEYSERVER = 'https://keys.openpgp.org'
-
 function baseUrl(): string {
-  return import.meta.env.VITE_PGP_KEYSERVER || DEFAULT_KEYSERVER
+  return config.pgpKeyserver
 }
 
 /**

@@ -11,6 +11,8 @@ export interface PurchaseIntent {
   tierId?: string
   pubkey?: string
   domain?: string
+  /** The backend's hold on the mailbox name, made before the store sheet opened. */
+  holdId?: number
 }
 
 const KEY = 'mailstr.pay.intents'

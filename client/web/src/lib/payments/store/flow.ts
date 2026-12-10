@@ -1,11 +1,14 @@
 import type { Nip98Signer } from '@/lib/nip98'
-import { verifyPurchase, type VerifyBody, type VerifyResult } from './api'
+import { ApiError } from '../http'
+import { holdName, releaseHold, verifyPurchase, type VerifyBody, type VerifyResult } from './api'
 import { forgetIntent, recallIntent, rememberIntent, type PurchaseIntent } from './intents'
-import { buy, drainPending, restore, type PendingPurchase } from './iap'
+import { buy, currentPlatform, drainPending, restore, type PendingPurchase } from './iap'
 
 /** The outcome the sheet shows. */
 export type PurchaseOutcome =
   | { status: 'cancelled' }
+  /** Nothing was charged: the name could not be held (taken, or try again). */
+  | { status: 'unavailable'; reason: string }
   | { status: 'paid' }
   | { status: 'needs_attention'; reason?: string }
 
@@ -45,13 +48,32 @@ export async function purchase(
   productId: string,
   intent: PurchaseIntent,
 ): Promise<PurchaseOutcome> {
-  rememberIntent(productId, intent)
+  // A mailbox name is held before the store can charge, so a paid name is
+  // never one someone else got first.
+  let held = intent
+  if (intent.nip05) {
+    try {
+      const { holdId } = await holdName(signer, { platform: currentPlatform(), productId, nip05: intent.nip05 })
+      if (holdId !== null) held = { ...intent, holdId }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        return { status: 'unavailable', reason: 'That address was just taken. Pick another one to continue.' }
+      }
+      // A backend without holds answers 404: carry on as before.
+      if (!(err instanceof ApiError && err.status === 404)) {
+        return { status: 'unavailable', reason: "We couldn't reserve this address right now. Try again in a minute." }
+      }
+    }
+  }
+
+  rememberIntent(productId, held)
   const bought = await buy(productId)
   if (!bought) {
     forgetIntent(productId)
+    if (held.holdId !== undefined) void releaseHold(signer, held.holdId).catch(() => {})
     return { status: 'cancelled' }
   }
-  return completePurchase(signer, bought, intent)
+  return completePurchase(signer, bought, held)
 }
 
 /** Verify every purchase that was charged but never confirmed (run at app start). */

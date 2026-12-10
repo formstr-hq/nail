@@ -4,6 +4,11 @@ import { createDb } from "./db.js";
 import { migrateLatest } from "./migrate.js";
 
 const config = loadConfig();
+if (config.authHosts.length === 0) {
+  console.warn(
+    "mail-service: AUTH_HOSTS is empty; NIP-98 requests forwarded by the backend will be rejected (401)",
+  );
+}
 const db = createDb(config.databaseUrl);
 // Additive migrations only, so running them on start is safe for a rolling
 // restart; the first instance to start applies them under knex's lock.

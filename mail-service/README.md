@@ -32,6 +32,82 @@ case-insensitively and are stored lowercase; a revoked address does not
 resolve; an unclaimed reserved name answers with `ADMIN_PUBKEY`; a repeated
 query parameter is a 400.
 
+## Account API
+
+The backend's authenticated NIP-05 / workspace endpoints, wire-compatible
+(same paths, status codes, error messages and fields): **dormant until the
+backend forwards to them.** Spec and decisions:
+`docs/plans/mail-service-account-api.md`.
+
+| Endpoint | Auth |
+|---|---|
+| `GET /api/nip-05/get-nip05` | NIP-98 |
+| `GET /api/domains/mine`, `GET /api/workspace/seats` | NIP-98 |
+| `GET /api/domains/:domain/dns` | NIP-98, owner |
+| `GET /api/domains/:domain/members` | NIP-98, owner/admin |
+| `POST /api/domains/:domain/members`, `DELETE …/members/:pubkey`, `DELETE …/addresses/:nip05Id` | NIP-98, owner/admin |
+| `POST /api/domains`, `DELETE /api/domains/:domain`, `POST …/rotate-token` | NIP-98 (owner for the last two) |
+| `POST /api/domains/:domain/verify` | NIP-98, owner |
+| `POST /api/mails/send-wrap` | NIP-98 |
+| `GET /api/domains/admin/all`, `PUT /api/domains/admin/:domain/status`, `DELETE /api/domains/admin/:domain`, `PUT /api/nip-05` | NIP-98, operator |
+| `GET /api/mails/discovery` | public |
+| `POST /internal/names/reserve`, `POST /internal/names/release`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats`, `GET /internal/addresses` | bearer `INTERNAL_KEY` (the backend only) |
+| `PUT /api/wkd` | NIP-98, holder of the address |
+| `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
+
+- **NIP-98** checks match the backend's exactly. A `u` tag may also name a
+  host in `AUTH_HOSTS`. **Before enabling the backend proxy, set
+  `MAILSVC_AUTH_HOSTS` to the backend's public hostname(s)** (bare hosts, not
+  URLs): the backend forwards clients' headers unchanged, and a signed
+  `api.formstr.app/...` URL is otherwise rejected as a host mismatch. Empty
+  `AUTH_HOSTS` is safe for direct/local use but makes every proxied
+  authenticated request a 401.
+- **Ids** are the backend's for imported rows, in responses and paths; rows
+  created here start at 10,000,000, so the two never collide.
+- **Seats** follow the backend: one pool per owner npub, a per-domain counter,
+  a conditional update so two assignments cannot take the last seat.
+- **Storage grants** (500 MiB per seat) move between owner and member in the
+  storage-plans service, best-effort as in the backend, signed with this
+  service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). That key's
+  npub **must be registered in the storage orchestrator's `service_account`
+  table** (Deploying, step 6). Unset: the move is skipped and logged.
+- **Domain verification** (`verify`): checks `_mailstr-verify.<domain>` TXT
+  against the owner's token through public resolvers (`VERIFY_DNS_SERVERS`);
+  found → the domain is active. Then, on every verify of an active domain,
+  onboarding: the bridge identity `_smtp@<domain>` (copied from the platform's
+  `_smtp`) and a **DKIM key written to mailcow's Redis**
+  (`DKIM_SELECTORS` / `DKIM_PUB_KEYS` / `DKIM_PRIV_KEYS`, what rspamd signs
+  with). 200 verified, 400 not yet (`not-found` / `no-token`), 503 resolver
+  failure. Same module as the backend's (`account/dkim.ts`).
+- **Operators** are the backend's `users.role = 'admin'`, copied by the import
+  (`admins`). The operator delete, unlike the owner's, does not refuse while
+  addresses are held, and those addresses stay resolvable (as in the backend).
+- **Payment handoff** (`/internal/*`, the backend only): the backend keeps
+  payments and hands over what they buy, keyed by its order reference and
+  safe to repeat (it delivers from an outbox and retries). `names/reserve`
+  holds a name for an order before the buyer can pay (the public `check` then
+  reports it taken). A hold never lapses on a timer: it ends when the order is
+  fulfilled, or on `names/release`, which the backend calls only once the
+  order can no longer be paid (an expired Lightning invoice past its grace, an
+  expired or failed card checkout, an abandoned store hold);
+  `fulfil/name` creates the bought name — or confirms it to the same buyer —
+  and answers 409 if someone else holds or has reserved it; `fulfil/seats`
+  credits an owner's pool once per order (seeding it first, mirroring on the
+  domain while the buyer still owns it), as the backend does.
+- **Sending** (`send-wrap`): a client's sealed gift wrap, validated like the
+  backend does and handed to the bridge's `/v1/relay` with its bearer key
+  (`BRIDGE_SEND_URL`, `BRIDGE_SEND_API_KEY`). The bridge's 400 is passed on;
+  anything else is a 502 without internals. **Discovery** advertises the
+  bridge pubkey (`_smtp@<platform domain>`), `MAIL_API_BASE_URL/api/mails/send-wrap`
+  and `MAIL_DISCOVERY_RELAYS`.
+- **DNS view** reads the DKIM value from the same Redis, best-effort; without
+  Redis it shows the backend's placeholder.
+- `MAIL_HOST`: the mailcow host workspace MX records point at (the backend's
+  `MAIL_HOST`).
+
+Not here yet: domain verification/onboarding (DKIM keys, bridge identity),
+payment fulfilment, admin endpoints, and `send-wrap` / mail discovery.
+
 ## Data model
 
 - `domains`: workspace domains and their status.
@@ -39,6 +115,8 @@ query parameter is a 400.
 - `address_holders`: the npub an address routes to. Exactly one live holder
   per address today, enforced by the database. Holders live in their own
   table so group aliases can add holders later without rewriting addresses.
+- `workspace_members`, member links on `address_holders`, `seat_pools`: the
+  workspace side of the account API (migration 003).
 - `import_runs`: every import, with its report; the directory serves only
   after one has succeeded. `legacy_id` / `legacy_nip05_id` link rows to the
   backend rows they came from.
@@ -99,9 +177,18 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    create role mailsvc_reader login password :'pw';
    grant connect on database <backend DB_NAME> to mailsvc_reader;
    grant usage on schema public to mailsvc_reader;
-   grant select on nip05, domains, domain_members, domain_member_addresses to mailsvc_reader;
+   grant select on nip05, domains, domain_members, domain_member_addresses, workspace_seat_pools to mailsvc_reader;
+   -- the backend computes seat pools for owners without one from seat orders:
+   grant select on workspace_orders to mailsvc_reader;
+   grant select (id, product, pubkey, product_id) on invoices to mailsvc_reader;
+   -- operators (users.role = 'admin'):
+   grant select (pubkey, role) on users to mailsvc_reader;
    SQL
    ```
+
+   An existing role only needs the four new grants (`workspace_seat_pools`,
+   `workspace_orders`, `invoices (...)`, `users (pubkey, role)`). Without them
+   the import stops and names the missing one.
 
 2. **Nail's root `.env`**: add
 
@@ -112,6 +199,34 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    | `MAILSVC_ADMIN_PUBKEY` | the backend's `ADMIN_PUBKEY` |
    | `MAILSVC_DOMAIN_DIRECTORY_KEY` | the backend's `DOMAIN_DIRECTORY_KEY` |
    | `MAILSVC_LEGACY_DATABASE_URL` | `postgresql://mailsvc_reader:$READER_PW@postgres:5432/<backend DB_NAME>` |
+   | `MAILSVC_AUTH_HOSTS` | the backend's public hostname(s), e.g. `api.formstr.app` — **required once the backend proxies** |
+
+   Remaining account API settings: `MAILSVC_MAIL_HOST`,
+   `MAILSVC_STORAGE_PLANS_URL`, `MAILSVC_STORAGE_SERVICE_KEY`,
+   `MAILSVC_VERIFY_DNS_SERVERS` (see "Account API"), and for domain
+   verification's DKIM keys:
+
+   | Variable | Value |
+   |---|---|
+   | `MAILSVC_MAILCOW_REDIS_HOST` | `redis-mailcow` |
+   | `MAILSVC_MAILCOW_REDIS_PASSWORD` | `REDISPASS` from mailcow's `mailcow.conf` |
+   | `MAILSVC_MAILCOW_NETWORK` | only if mailcow's project isn't `mailcowdockerized`: `<COMPOSE_PROJECT_NAME>_mailcow-network` |
+
+   For the payment handoff: `MAILSVC_INTERNAL_KEY` — a new secret
+   (`openssl rand -hex 32`), the same value as the backend's
+   `MAIL_SERVICE_KEY`.
+
+   And for sending (send-wrap, discovery):
+
+   | Variable | Value |
+   |---|---|
+   | `MAILSVC_BRIDGE_SEND_URL` | `http://nostr-bridge:2500` (the bridge on mailcow's network) |
+   | `MAILSVC_BRIDGE_SEND_API_KEY` | the bridge's `SEND_API_KEY` (the backend's `BRIDGE_SEND_API_KEY`) |
+   | `MAILSVC_MAIL_API_BASE_URL` | the public API base clients post send-wrap to (the backend's `MAIL_API_BASE_URL`) |
+   | `MAILSVC_MAIL_DISCOVERY_RELAYS` | the backend's `MAIL_DISCOVERY_RELAYS`, if set |
+
+   The service joins mailcow's Docker network (and the backend's `formstr`
+   network); both must exist on the host.
 
    The first three are required: Compose checks the whole file, so without
    them **every** `docker compose` command in nail's root — the web deploy
@@ -140,12 +255,68 @@ Prerequisites: the backend runs on the same host in Docker, on the external
      -e PARITY_CONCURRENCY=2 mail-service node dist/parity/cli.js
    ```
 
+6. **Storage service key** (for moving seat storage grants; without it the
+   moves are skipped and logged). The mail service signs its storage-plans
+   calls with **its own key**, which the storage orchestrator must know:
+
+   ```sh
+   # a) generate the key pair (prints the nsec once — keep it only in .env)
+   docker exec mail-service node -e "const p=require('nostr-tools/pure'),n=require('nostr-tools/nip19');const sk=p.generateSecretKey();console.log(n.nsecEncode(sk));console.log(n.npubEncode(p.getPublicKey(sk)))"
+
+   # b) register the npub in the orchestrator's service_account table — on the
+   #    orchestrator host, in its repo's packages/db, with db-api's DATABASE_URL:
+   npm run register:service -- <npub> --label mail-service
+
+   # c) nail's root .env, then recreate the container
+   MAILSVC_STORAGE_PLANS_URL=<the backend's BLOSSOM_URL>
+   MAILSVC_STORAGE_SERVICE_KEY=<the nsec from a>
+   docker compose up -d mail-service
+   ```
+
+   Revoke it later with `npm run register:service -- <npub> --disable`.
+   Only the npub is stored in the orchestrator; the nsec lives only in this
+   `.env`.
+
 There is no scheduled sync: when addresses change in the backend, re-run steps
 4 and 5. To update: pull nail, then `docker compose up -d --build mail-service`
 (migrations run on start; only what changed is rebuilt and recreated). To roll
 back: `docker compose rm -sf mail-service mail-service-db` and
 `docker volume rm <project>_mail-service-db`, then `drop role mailsvc_reader`
 in the backend's database.
+
+## Rollback (after the switch-over)
+
+Once the backend forwards to this service, writes land here only. To hand
+NIP-05 / workspace management back to the backend without losing them:
+
+1. Drain, then stop writes. Paid orders still on their way here must arrive
+   first: on the backend database,
+   `select order_ref, attempts, last_error from mail_service_outbox where status = 'pending';`
+   must be empty (a row that keeps failing was alerted; resolve it, or
+   provision it by hand after the rollback). Then unset the backend's
+   `MAIL_SERVICE_URL` and restart it: it stops forwarding and reads its own
+   tables. Name holds for open orders are not exported; an order paid after
+   the rollback is provisioned by the backend as before.
+2. Export this service's state into the backend's tables — one transaction,
+   all or nothing:
+
+   ```sh
+   # a role that may write nip05, domains, domain_members,
+   # domain_member_addresses, workspace_seat_pools (NOT the import's reader):
+   docker exec -e LEGACY_WRITE_DATABASE_URL=postgresql://<writer>@postgres:5432/<backend DB_NAME> \
+     mail-service node dist/import/export-cli.js --yes
+   ```
+
+   Every row keeps the id the API handed out; revoked addresses become the
+   backend's revoked links; domains and members deleted here are deleted
+   there (`export_tombstones`); rows this service does not know are left
+   alone; the backend's id sequences move past every id written.
+3. Point the bridge and nginx back at the backend if they were moved.
+4. Parity (backend vs this service) must show 0 differences.
+
+Proven locally: after a stretch of post-switch changes, the backend's real
+handlers on the exported tables answer all 371 parity probes exactly like
+this service.
 
 ## Running locally
 

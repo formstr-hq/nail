@@ -1,8 +1,9 @@
-// Outbound bridge domain. Override per-deploy with VITE_BRIDGE_DOMAIN
-// (e.g. stg.mailstr.app for staging); the well-known _smtp record must be
+import { config } from '@/lib/config'
+
+// Outbound bridge domain, resolved from runtime config, then VITE_BRIDGE_DOMAIN
+// (e.g. stg.mailstr.app for staging). The well-known _smtp record must be
 // served there with a CORS-open Access-Control-Allow-Origin header.
-export const BRIDGE_DOMAIN =
-  import.meta.env.VITE_BRIDGE_DOMAIN ?? 'mailstr.app'
+export const BRIDGE_DOMAIN = config.bridgeDomain
 export const BRIDGE_NIP05_NAME = '_smtp'
 
 export const KIND_MAIL = 1301

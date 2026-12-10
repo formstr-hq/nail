@@ -35,6 +35,15 @@ const config: Config = {
   platformDomains: ["mailstr.app"],
   adminPubkey: ADMIN,
   directoryKey: "",
+  authHosts: [],
+  mailHost: "mail.example.com",
+  storage: null,
+  verifyDnsServers: [],
+  bridgeSendUrl: "",
+  bridgeSendKey: "",
+  mailApiBaseUrl: "",
+  discoveryRelays: [],
+  internalKey: "",
 };
 
 async function address(localPart: string, domain: string, pubkey: string, state: "live" | "revoked" | "no-holder" = "live") {

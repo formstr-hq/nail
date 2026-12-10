@@ -1,0 +1,122 @@
+name: Docker publish
+
+# Builds every image component with the full commit SHA as an immutable tag.
+# Pushes to dev also promote stg; pushes to main/master promote prod. The
+
+
+on:
+  push:
+    branches: [dev, main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name == 'dev' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: formstr-hq
+  IMAGES: nail-web nail-bridge nail-mail-service
+
+jobs:
+  build:
+    name: build ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: nail-web
+            context: .
+            dockerfile: client/web/Dockerfile
+          - image: nail-bridge
+            context: nostr-bridge
+            dockerfile: nostr-bridge/Dockerfile
+          - image: nail-mail-service
+            context: mail-service
+            dockerfile: mail-service/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No build-args: deployment config is injected at container run time.
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          platforms: linux/amd64
+          provenance: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.image }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.sha }}
+
+      # Exercise the same config check used before aliases move.
+      - name: Verify pushed revision label
+        run: |
+          set -euo pipefail
+          ref="$REGISTRY/$IMAGE_NAMESPACE/${{ matrix.image }}:$GITHUB_SHA"
+          revision=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' \
+            | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+          if [ "$revision" != "$GITHUB_SHA" ]; then
+            echo "::error::${{ matrix.image }} reports revision '$revision', expected '$GITHUB_SHA'"
+            exit 1
+          fi
+
+  promote:
+    name: promote aliases
+    needs: build
+    if: github.ref_name == 'dev' || github.ref_name == 'main' || github.ref_name == 'master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Refuse to move an alias unless every component reports this revision.
+      - name: Verify component revisions
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            ref="$REGISTRY/$IMAGE_NAMESPACE/$image:$GITHUB_SHA"
+            revision=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' \
+              | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+            if [ "$revision" != "$GITHUB_SHA" ]; then
+              echo "::error::$image reports revision '$revision', expected '$GITHUB_SHA'"
+              exit 1
+            fi
+          done
+
+      # Idempotent: re-running re-points the alias at the same SHA tag.
+      - name: Promote aliases
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF_NAME" in
+            dev) alias=stg ;;
+            main|master) alias=prod ;;
+            *) echo "No alias for $GITHUB_REF_NAME"; exit 0 ;;
+          esac
+          for image in $IMAGES; do
+            docker buildx imagetools create \
+              -t "$REGISTRY/$IMAGE_NAMESPACE/$image:$alias" \
+              "$REGISTRY/$IMAGE_NAMESPACE/$image:$GITHUB_SHA"
+          done
