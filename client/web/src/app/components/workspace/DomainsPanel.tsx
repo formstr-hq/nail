@@ -16,6 +16,7 @@ export function DomainsPanel({
   domains,
   selected,
   loading,
+  signupsEnabled,
   onSelect,
   onAdded,
   onDelete,
@@ -23,13 +24,27 @@ export function DomainsPanel({
   domains: WorkspaceDomain[]
   selected: string | null
   loading: boolean
+  /** False when the backend has paused new workspace sign-ups. */
+  signupsEnabled: boolean
   onSelect: (domain: string) => void
   onAdded: (domain: string) => Promise<void>
   onDelete: (domain: WorkspaceDomain) => void
 }) {
   return (
     <div className="flex flex-col gap-4">
-      <AddDomainForm onAdded={onAdded} />
+      {signupsEnabled ? (
+        <AddDomainForm onAdded={onAdded} />
+      ) : (
+        <Field
+          label="Add a domain"
+          hint="New workspace sign-ups are temporarily paused."
+        >
+          <p className="text-[11.5px] leading-relaxed text-subtle">
+            Existing domains keep working. You can manage them, but a new
+            domain cannot be added right now.
+          </p>
+        </Field>
+      )}
 
       {loading && domains.length === 0 && (
         <p className="text-[11.5px] text-subtle">Loading your domains…</p>

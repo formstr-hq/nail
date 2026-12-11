@@ -10,6 +10,7 @@ import { DnsPanel } from './DnsPanel'
 import { SetupProgress, VerifyStatus } from './presenters'
 import { AddMemberForm } from './members'
 import { SeatsPanel } from './billing'
+import { DomainsPanel } from './DomainsPanel'
 import { MemberRow } from './memberRow'
 import { buildSteps } from './workspaceUi'
 import type { DomainDnsRecords, WorkspaceDomain, WorkspaceMember } from '@/app/lib/api/workspace'
@@ -185,6 +186,45 @@ describe('SeatsPanel', () => {
     expect(screen.getByText(/5 available/)).toBeInTheDocument()
     expect(screen.getByText(/shared across every domain you own/i)).toBeInTheDocument()
     expect(screen.getByText(/This domain uses 3 of your\s+shared seats/i)).toBeInTheDocument()
+  })
+
+  it('shows the pause notice instead of the buy controls when purchases are disabled', () => {
+    const domain: WorkspaceDomain = {
+      id: 1,
+      domain: 'acme.com',
+      owner_pubkey: HEX,
+      status: 'active',
+      seat_pool: { total: 10, used: 5, available: 5, domain_used: 3 },
+    }
+    render(
+      <SeatsPanel
+        active={{ signEvent: vi.fn() } as never}
+        domain={domain}
+        seatPool={domain.seat_pool!}
+        disabled
+        onPurchased={async () => {}}
+      />,
+    )
+    expect(screen.getByText(/purchases are temporarily paused/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /buy seats/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('DomainsPanel', () => {
+  it('replaces the add-domain form with a pause notice when sign-ups are disabled', () => {
+    render(
+      <DomainsPanel
+        domains={[]}
+        selected={null}
+        loading={false}
+        signupsEnabled={false}
+        onSelect={() => {}}
+        onAdded={async () => {}}
+        onDelete={() => {}}
+      />,
+    )
+    expect(screen.getByText(/temporarily paused/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Domain name')).not.toBeInTheDocument()
   })
 })
 
