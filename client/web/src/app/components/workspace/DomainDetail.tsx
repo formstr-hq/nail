@@ -60,12 +60,15 @@ export function DomainDetail({
   domain,
   ownPubkey,
   notify,
+  paymentsEnabled,
   onChanged,
 }: {
   active: ActiveSigner
   domain: WorkspaceDomain
   ownPubkey: string
   notify: Toast
+  /** False when the backend has paused seat purchases. */
+  paymentsEnabled: boolean
   onChanged: () => Promise<void>
 }) {
   const [tab, setTab] = useState<WorkspaceTab>('setup')
@@ -333,16 +336,25 @@ export function DomainDetail({
             />
 
             {/* Out of seats is the common blocker here; route to Billing so the
-                fix is one click away, and to Billing again once seats exist. */}
-            <Button
-              size="sm"
-              variant={hasSeats ? 'secondary' : 'primary'}
-              className="self-start"
-              onClick={() => goToNext('participants')}
-            >
-              {hasSeats ? 'Continue to billing' : 'Buy seats'}
-              <ChevronRightIcon className="h-3.5 w-3.5" />
-            </Button>
+                fix is one click away, and to Billing again once seats exist.
+                When purchases are paused, do not offer a "Buy seats" action
+                that cannot complete. */}
+            {paymentsEnabled || hasSeats ? (
+              <Button
+                size="sm"
+                variant={hasSeats ? 'secondary' : 'primary'}
+                className="self-start"
+                onClick={() => goToNext('participants')}
+              >
+                {hasSeats ? 'Continue to billing' : 'Buy seats'}
+                <ChevronRightIcon className="h-3.5 w-3.5" />
+              </Button>
+            ) : (
+              <p className="text-[11.5px] leading-relaxed text-subtle">
+                Seat purchases are temporarily paused. You can keep using the
+                seats already in your pool.
+              </p>
+            )}
           </>
         )}
 
@@ -351,14 +363,16 @@ export function DomainDetail({
             {!hasSeats && (
               <p className="text-[11.5px] leading-relaxed text-subtle">
                 You have no seats left across your domains. Each address needs
-                one seat — buy seats below, then return to Participants to
-                assign addresses.
+                one seat.
+                {paymentsEnabled &&
+                  ' Buy seats below, then return to Participants to assign addresses.'}
               </p>
             )}
             <SeatsPanel
               active={active}
               domain={domain}
               seatPool={seats}
+              disabled={!paymentsEnabled}
               onPurchased={async () => {
                 // Refresh the domain list (shared pool changed) *and* the
                 // member/seat view, so the new seats are visible immediately.

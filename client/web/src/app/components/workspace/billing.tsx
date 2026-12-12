@@ -32,12 +32,15 @@ export function SeatsPanel({
   active,
   domain,
   seatPool,
+  disabled = false,
   onPurchased,
 }: {
   active: ActiveSigner
   domain: WorkspaceDomain
   /** The owner's shared pool; `domain_used` is this domain's own address count. */
   seatPool: SeatView
+  /** False when the backend has paused seat purchases. */
+  disabled?: boolean
   onPurchased: () => Promise<void>
 }) {
   const [limits, setLimits] = useState<SeatLimits | null>(null)
@@ -45,9 +48,9 @@ export function SeatsPanel({
   const [paying, setPaying] = useState<PayOrder | null>(null)
 
   useEffect(() => {
-    if (StoreSeatPacks) return
+    if (StoreSeatPacks || disabled) return
     void fetchSeatLimits().then(setLimits)
-  }, [])
+  }, [disabled])
 
   // The signer's own calls can hang on a locked remote signer: bound them.
   const signer = useMemo(
@@ -103,7 +106,17 @@ export function SeatsPanel({
         </p>
       </Field>
 
-      {StoreSeatPacks ? (
+      {disabled ? (
+        <Field
+          label="Buy seats"
+          hint="Seat purchases are temporarily paused."
+        >
+          <p className="text-[11.5px] leading-relaxed text-subtle">
+            Your existing seats keep working, and you can still assign
+            addresses while your pool has seats available.
+          </p>
+        </Field>
+      ) : StoreSeatPacks ? (
         <Field label="Buy seats" hint="One-time purchase. Seats are added to your shared pool for all your domains and are valid for 1 year.">
           <Suspense fallback={null}>
             <StoreSeatPacks onPick={(packSeats) => setPaying({ product: 'workspace', domain: domain.domain, packSeats })} />
