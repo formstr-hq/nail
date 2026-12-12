@@ -268,4 +268,24 @@ suite("payment handoff (real Postgres)", () => {
     const missing = await fetch(`${base}/internal/domains/none.test`, { headers: { authorization: `Bearer ${KEY}` } });
     expect([missing.status, await missing.json()]).toEqual([404, { error: "Domain not registered" }]);
   });
+
+  it("lists every domain for the backend's analytics, imported and native, behind the key", async () => {
+    await db("domains").insert({ domain: "native.test", owner_pubkey: B, status: "pending" });
+
+    expect((await fetch(`${base}/internal/domains`)).status).toBe(401);
+    const res = await fetch(`${base}/internal/domains`, { headers: { authorization: `Bearer ${KEY}` } });
+    const body = (await res.json()) as { domains: Array<Record<string, unknown>> };
+    expect(body.domains).toEqual([
+      { id: 5, domain: "acme.test", owner_pubkey: OWNER, status: "active", seats_total: 2, created_at: expect.any(String) },
+      {
+        id: expect.any(Number),
+        domain: "native.test",
+        owner_pubkey: B,
+        status: "pending",
+        seats_total: 0,
+        created_at: expect.any(String),
+      },
+    ]);
+    expect(body.domains[1].id as number).toBeGreaterThanOrEqual(NATIVE_ID_START);
+  });
 });

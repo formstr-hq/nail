@@ -19,6 +19,7 @@ import { ensurePool, poolView } from "./seats.js";
  *   POST /internal/fulfil/name     a paid name: create it (or confirm it)
  *   POST /internal/fulfil/seats    a paid seat pack: credit the owner's pool
  *   GET  /internal/addresses       held addresses of a pubkey (backend views)
+ *   GET  /internal/domains         every registered domain (backend analytics)
  *   GET  /internal/domains/:domain a domain and its owner's pool (seat checkout)
  */
 
@@ -216,6 +217,30 @@ export function internalRouter(db: Knex, config: Config): express.Router {
       res.json({ credited: true, already: !credited });
     } catch (error) {
       console.error("mail-service: fulfil seats failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Operator views (the backend's analytics): every registered domain, who
+  // registered it and its state. The backend keeps payments only, so this is
+  // where "who added a domain" comes from.
+  router.get("/internal/domains", authorized, async (_req, res) => {
+    try {
+      const rows = await db("domains")
+        .orderBy("id")
+        .select("id", "legacy_id", "domain", "owner_pubkey", "status", "seats_total", "created_at");
+      res.json({
+        domains: rows.map((d) => ({
+          id: exposeId(d.legacy_id, d.id),
+          domain: d.domain,
+          owner_pubkey: d.owner_pubkey,
+          status: d.status,
+          seats_total: d.seats_total,
+          created_at: d.created_at ? new Date(d.created_at).toISOString() : null,
+        })),
+      });
+    } catch (error) {
+      console.error("mail-service: internal domains failed:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });

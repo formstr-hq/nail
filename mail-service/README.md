@@ -5,11 +5,13 @@ which workspace domains mail is routed for. It is replacing the formstr
 backend as the owner of NIP-05 records, so that mail keeps working when the
 backend (which keeps payments) is down.
 
-**Status: not in the mail path yet.** It imports the backend's addresses,
-serves the read endpoints the bridge and the NIP-05 well-known use (same
-paths, status codes and bodies as the backend), and ships a parity tool that
-proves both answer identically. Nothing points at it until parity is clean;
-that switch is a deployment change.
+**Status: live, and the only owner of this data.** The backend proxies the
+NIP-05 / workspace / WKD / sending routes here and hands paid orders over
+through `/internal/*`; it keeps payments only. Since the backend's migration
+`20261212120000_retire_legacy_mail_tables` its own copy of the directory is
+renamed to `legacy_*` and nothing reads it, so the **import, parity and
+rollback export below are retired**: they refuse to run against a backend
+without a `nip05` table. They are kept for reference only.
 
 ## Endpoints
 
@@ -51,7 +53,7 @@ backend forwards to them.** Spec and decisions:
 | `POST /api/mails/send-wrap` | NIP-98 |
 | `GET /api/domains/admin/all`, `PUT /api/domains/admin/:domain/status`, `DELETE /api/domains/admin/:domain`, `PUT /api/nip-05` | NIP-98, operator |
 | `GET /api/mails/discovery` | public |
-| `POST /internal/names/reserve`, `POST /internal/names/release`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats`, `GET /internal/addresses` | bearer `INTERNAL_KEY` (the backend only) |
+| `POST /internal/names/reserve`, `POST /internal/names/release`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats`, `GET /internal/addresses`, `GET /internal/domains`, `GET /internal/domains/:domain` | bearer `INTERNAL_KEY` (the backend only) |
 | `PUT /api/wkd` | NIP-98, holder of the address |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
 
@@ -105,8 +107,9 @@ backend forwards to them.** Spec and decisions:
 - `MAIL_HOST`: the mailcow host workspace MX records point at (the backend's
   `MAIL_HOST`).
 
-Not here yet: domain verification/onboarding (DKIM keys, bridge identity),
-payment fulfilment, admin endpoints, and `send-wrap` / mail discovery.
+- **Analytics** (`GET /internal/domains`): every registered domain (id as
+  exposed, owner, status, seat counter, created_at) for the backend's operator
+  views, which no longer read a domain table of their own.
 
 ## Data model
 
@@ -122,6 +125,12 @@ payment fulfilment, admin endpoints, and `send-wrap` / mail discovery.
   backend rows they came from.
 
 ## Importing from the backend
+
+> **Retired.** The backend renamed its directory tables to `legacy_*`
+> (`20261212120000_retire_legacy_mail_tables`); this service is the only
+> owner of the data. The steps below describe the original migration.
+> Note that a brand-new database for this service only becomes ready after a
+> successful import (`src/ready.ts`).
 
 ```sh
 DATABASE_URL=<this service> LEGACY_DATABASE_URL=<backend, read-only role is enough> pnpm import:legacy
@@ -285,6 +294,11 @@ back: `docker compose rm -sf mail-service mail-service-db` and
 in the backend's database.
 
 ## Rollback (after the switch-over)
+
+> **Retired.** The backend no longer has code that reads `nip05`,
+> `domains`, `domain_members`, `domain_member_addresses` or
+> `workspace_seat_pools`, so exporting into them hands nothing back. Kept
+> for reference only.
 
 Once the backend forwards to this service, writes land here only. To hand
 NIP-05 / workspace management back to the backend without losing them:
