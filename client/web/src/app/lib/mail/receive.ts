@@ -5,6 +5,7 @@ import {
   parseImetaTags,
   readChunkMeta,
   parseRemoteMessageTag,
+  deliveredToAddresses,
   type ProtocolSigner,
   type Rumor,
   type UnwrapResult,
@@ -296,11 +297,19 @@ function partialFallbackEmail(
   },
 ): Email {
   const rawBody = new TextDecoder().decode(messageStringToBytes(rumor.content))
+  const deliveredTo = deliveredToAddresses(rumor.tags)
+  if (deliveredTo.length > 0) {
+    console.info('[mailstr] decoded partial delivered-to tag', {
+      id: opts.id,
+      deliveredTo,
+    })
+  }
   return {
     id: opts.id,
     ...(opts.wrapIds ? { wrapIds: opts.wrapIds } : {}),
     fromHeader: { address: '' },
     to: [],
+    ...(deliveredTo.length ? { deliveredTo } : {}),
     subject: '(receiving message…)',
     body: rawBody,
     attachments: [],
@@ -403,7 +412,20 @@ export async function decodeRumor(
     })
 
     const ccAddresses = (parsed.cc ?? []).map(toDisplay)
+    const deliveredTo = deliveredToAddresses(rumor.tags)
     const remote = parseRemoteMessageTag(rumor.tags)
+    if (deliveredTo.length > 0) {
+      console.info('[mailstr] decoded delivered-to tag', {
+        id: opts.id,
+        deliveredTo,
+        to: (parsed.to ?? []).map((a) => a.address),
+      })
+    } else if (import.meta.env.DEV) {
+      console.debug('[mailstr] message has no delivered-to tag', {
+        id: opts.id,
+        to: (parsed.to ?? []).map((a) => a.address),
+      })
+    }
 
     const { inline, shared } = splitMimeAttachments(
       pgpMime
@@ -423,6 +445,7 @@ export async function decodeRumor(
         fromHeader,
         to: (parsed.to ?? []).map(toDisplay),
         cc: ccAddresses.length ? ccAddresses : undefined,
+        ...(deliveredTo.length ? { deliveredTo } : {}),
         subject: parsed.subject ?? '(no subject)',
         body: linked.body,
         bodyHtml,

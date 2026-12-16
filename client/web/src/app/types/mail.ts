@@ -107,6 +107,14 @@ export interface Email {
   fromHeader: MailAddress
   to: MailAddress[]
   cc?: MailAddress[]
+  /**
+   * SMTP envelope recipient(s) recorded by the bridge in the rumor's
+   * `delivered-to` tag. This is the mailbox the message was actually delivered
+   * to, which can differ from `to` when another provider forwards mail while
+   * preserving its original To: header. Used for per-alias grouping and reply
+   * sender selection.
+   */
+  deliveredTo?: string[]
   subject: string
   body: string
   bodyHtml?: string

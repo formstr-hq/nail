@@ -35,6 +35,17 @@ describe('matchesAlias', () => {
     expect(matchesAlias(e, 'alias@x.org')).toBe(true)
   })
 
+  it('matches the bridge-recorded envelope recipient when To names another mailbox', () => {
+    // Forwarded mail keeps the original receiver in To: while the SMTP
+    // envelope recipient (the mailstr inbox) is recorded as deliveredTo.
+    const e = email({
+      to: [{ address: 'original@gmail.com' }],
+      deliveredTo: ['alias@x.org'],
+    })
+    expect(matchesAlias(e, 'alias@x.org')).toBe(true)
+    expect(matchesAlias(e, 'someone-else@x.org')).toBe(false)
+  })
+
   it('matches our own sent copy by its effective From address', () => {
     const e = email({ fromHeader: { address: 'alias@x.org' }, to: [{ address: 'friend@y.org' }] })
     expect(matchesAlias(e, 'alias@x.org', { address: 'alias@x.org' })).toBe(true)

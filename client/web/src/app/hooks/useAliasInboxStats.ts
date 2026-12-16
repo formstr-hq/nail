@@ -44,6 +44,7 @@ export function useAliasInboxStats(
       const touched = new Set<string>()
       for (const address of email.to) touched.add(address.address.toLowerCase())
       for (const address of email.cc ?? []) touched.add(address.address.toLowerCase())
+      for (const address of email.deliveredTo ?? []) touched.add(address.toLowerCase())
       const sender = effectiveFrom.get(email.id)?.address
       if (sender) touched.add(sender.toLowerCase())
 

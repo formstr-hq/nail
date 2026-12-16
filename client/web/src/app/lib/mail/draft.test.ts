@@ -76,6 +76,18 @@ describe('replyDraft', () => {
     expect(d.from).toBe('me@mailstr.app')
   })
 
+  it('uses the envelope recipient for From when a forward preserved another To header', () => {
+    const d = replyDraft(
+      email({
+        to: [{ address: 'original@gmail.com' }],
+        deliveredTo: ['other@mailstr.app'],
+      }),
+      undefined,
+      ['me@mailstr.app', 'other@mailstr.app'],
+    )
+    expect(d.from).toBe('other@mailstr.app')
+  })
+
   it('leaves From unset when none of the recipients are the user', () => {
     const d = replyDraft(email(), undefined, ['someone-else@mailstr.app'])
     expect(d.from).toBeUndefined()

@@ -138,6 +138,37 @@ describe("handleMessage", () => {
     await expect(
       handleMessage(RAW, "alice@mailstr.app", resolver),
     ).resolves.toBeUndefined();
+    expect(mockedPublish).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extraTags: [["delivered-to", "alice@mailstr.app"]],
+      }),
+    );
+  });
+
+  it("records the envelope recipient even when the To header names another mailbox", async () => {
+    mockedLookup.mockResolvedValue(foundResult());
+    mockedPublish.mockResolvedValue(true);
+    const resolver = makeUserResolver();
+    // A forwarding service preserves the original receiver in To:, while the
+    // SMTP envelope (RCPT TO) is the mailstr address we actually deliver to.
+    const forwarded = Buffer.from(
+      [
+        "From: bob@example.com",
+        "To: alice@gmail.com",
+        "Subject: forwarded",
+        "",
+        "hello",
+      ].join("\r\n"),
+      "utf8",
+    );
+
+    await handleMessage(forwarded, "alice@mailstr.app", resolver);
+
+    expect(mockedPublish).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extraTags: [["delivered-to", "alice@mailstr.app"]],
+      }),
+    );
   });
 
   it("451s when publishMail resolves false and there is nothing to strip", async () => {
@@ -247,10 +278,10 @@ describe("handleMessage", () => {
     ).resolves.toBeUndefined();
 
     expect(mockedPublish).toHaveBeenCalledWith(
-      expect.objectContaining({ raw: expect.stringContaining(links[0]!.url) }),
-    );
-    expect(mockedPublish).not.toHaveBeenCalledWith(
-      expect.objectContaining({ extraTags: expect.anything() }),
+      expect.objectContaining({
+        raw: expect.stringContaining(links[0]!.url),
+        extraTags: [["delivered-to", "alice@mailstr.app"]],
+      }),
     );
     expect(mockedPublishChunked).not.toHaveBeenCalled();
   });
@@ -292,6 +323,11 @@ describe("handleMessage", () => {
     ).resolves.toBeUndefined();
 
     expect(mockedPublishChunked).toHaveBeenCalledTimes(1);
+    expect(mockedPublishChunked).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extraTags: [["delivered-to", "alice@mailstr.app"]],
+      }),
+    );
     const chunkedRaw = mockedPublishChunked.mock.calls[0]![0].raw;
     const parsed = await simpleParser(Buffer.from(messageStringToBytes(chunkedRaw)));
     const linksFile = parsed.attachments.find((a) => a.filename === "attachments.txt");

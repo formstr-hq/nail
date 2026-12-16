@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey, getEventHash, finalizeEvent, verifyEve
 import { getConversationKey, encrypt } from "nostr-tools/nip44";
 import { hexToBytes } from "nostr-tools/utils";
 import { keySigner } from "./key-signer.js";
-import { buildMailRumor, sealAndWrap, unwrapAndVerify, deliverTargets, WRAP_KEY_TAG } from "./mail.js";
+import { buildMailRumor, sealAndWrap, unwrapAndVerify, deliverTargets, WRAP_KEY_TAG, deliveredToTag, deliveredToAddresses } from "./mail.js";
 import { KIND_MAIL, KIND_GIFTWRAP } from "./constants.js";
 
 const RFC = "From: a@mailstr.app\r\nTo: b@gmail.com\r\nSubject: hi\r\n\r\nbody";
@@ -47,6 +47,26 @@ describe("buildMailRumor", () => {
       rfc2822: RFC,
     });
     expect(deliverTargets(rumor)).toEqual([]);
+  });
+
+  it("records and reads delivered-to envelope recipients", () => {
+    const rumor = buildMailRumor({
+      senderPubkey: actor().pk,
+      recipientPubkey: actor().pk,
+      rfc2822: RFC,
+      extraTags: [deliveredToTag("alice@mailstr.app")],
+    });
+    expect(deliveredToAddresses(rumor.tags)).toEqual(["alice@mailstr.app"]);
+  });
+
+  it("ignores empty or malformed delivered-to tags", () => {
+    expect(
+      deliveredToAddresses([
+        ["delivered-to", "  "],
+        ["delivered-to"],
+        ["other", "alice@mailstr.app"],
+      ]),
+    ).toEqual([]);
   });
 });
 

@@ -55,6 +55,32 @@ export function buildRumor(params: {
  */
 export const WRAP_KEY_TAG = "wrapkey";
 
+/**
+ * Rumor tag carrying the SMTP envelope recipient an inbound message was
+ * delivered to: `["delivered-to", "alice@mailstr.app"]`.
+ *
+ * Forwarding services routinely preserve the original `To:` header while
+ * delivering to the user's mailstr address over the SMTP envelope (RCPT TO).
+ * The bridge resolves that envelope recipient to the Nostr key, so it is the
+ * one authoritative fact about which mailbox the message reached. Recording it
+ * as a tag keeps the original RFC 2822 message byte-for-byte intact while
+ * letting the client group the message under the right inbox.
+ */
+export const DELIVERED_TO_TAG = "delivered-to";
+
+export function deliveredToTag(address: string): string[] {
+  return [DELIVERED_TO_TAG, address];
+}
+
+/** Envelope recipients recorded on a rumor (empty for older/outbound mail). */
+export function deliveredToAddresses(tags: string[][]): string[] {
+  return tags
+    .filter(
+      (t) => t[0] === DELIVERED_TO_TAG && typeof t[1] === "string" && t[1].trim() !== "",
+    )
+    .map((t) => t[1].trim());
+}
+
 export function buildMailRumor(params: {
   senderPubkey: string;
   recipientPubkey: string;
