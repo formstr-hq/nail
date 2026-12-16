@@ -152,6 +152,10 @@ export async function handleMessage(
   // mail often keeps a different original To: header, so the client needs this
   // authenticated fact to group the message under the right inbox.
   const extraTags = [deliveredToTag(recipient)];
+  console.log(
+    `nostr-bridge: received mail for ${recipient}; adding delivered-to tag ` +
+      `${JSON.stringify(extraTags[0])}`,
+  );
 
   // Very large messages are stored as one encrypted Blossom blob and delivered
   // as a small pointer. This avoids hundreds of chunk events for one email.

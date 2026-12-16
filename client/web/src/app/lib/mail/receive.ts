@@ -298,6 +298,12 @@ function partialFallbackEmail(
 ): Email {
   const rawBody = new TextDecoder().decode(messageStringToBytes(rumor.content))
   const deliveredTo = deliveredToAddresses(rumor.tags)
+  if (deliveredTo.length > 0) {
+    console.info('[mailstr] decoded partial delivered-to tag', {
+      id: opts.id,
+      deliveredTo,
+    })
+  }
   return {
     id: opts.id,
     ...(opts.wrapIds ? { wrapIds: opts.wrapIds } : {}),
@@ -408,6 +414,18 @@ export async function decodeRumor(
     const ccAddresses = (parsed.cc ?? []).map(toDisplay)
     const deliveredTo = deliveredToAddresses(rumor.tags)
     const remote = parseRemoteMessageTag(rumor.tags)
+    if (deliveredTo.length > 0) {
+      console.info('[mailstr] decoded delivered-to tag', {
+        id: opts.id,
+        deliveredTo,
+        to: (parsed.to ?? []).map((a) => a.address),
+      })
+    } else if (import.meta.env.DEV) {
+      console.debug('[mailstr] message has no delivered-to tag', {
+        id: opts.id,
+        to: (parsed.to ?? []).map((a) => a.address),
+      })
+    }
 
     const { inline, shared } = splitMimeAttachments(
       pgpMime
