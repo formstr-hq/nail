@@ -72,6 +72,26 @@ describe('useAliasInboxStats', () => {
     expect(result.current.get(BOB)).toEqual({ unread: 0, lastAt: 200 })
   })
 
+  it('attributes forwarded mail to its delivered-to envelope recipient', () => {
+    useMailStore.setState({
+      emails: {
+        e1: {
+          ...mail('e1', 'forwarded-alias@other.test', OTHER, 100),
+          deliveredTo: [ALICE],
+        },
+      },
+      mailState: {},
+      inboxFilter: null,
+      folder: 'inbox',
+    })
+
+    const { result } = renderHook(() =>
+      useAliasInboxStats([ALICE], new Map()),
+    )
+
+    expect(result.current.get(ALICE)).toEqual({ unread: 1, lastAt: 100 })
+  })
+
   it('ignores aliases that are not in the watch list', () => {
     useMailStore.setState({
       emails: { e1: mail('e1', 'someone@else.test', OTHER, 100) },

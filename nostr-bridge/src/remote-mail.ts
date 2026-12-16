@@ -80,6 +80,8 @@ export async function buildRemoteMessage(params: {
   createdAt?: number;
   /** Override the Blossom candidates; otherwise use BUD-03 + operator default. */
   servers?: string[];
+  /** Extra rumor tags (e.g. the delivered-to envelope recipient). */
+  extraTags?: string[][];
 }): Promise<{ wrap: Event; meta: RemoteMessageMeta } | null> {
   let servers = params.servers;
   if (!servers?.length) {
@@ -132,7 +134,7 @@ export async function buildRemoteMessage(params: {
     recipientPubkey: params.recipientPubkey,
     rfc2822: pointer,
     wrapSecret: ephemeralSk,
-    extraTags: [remoteMessageTag(meta)],
+    extraTags: [remoteMessageTag(meta), ...(params.extraTags ?? [])],
   });
   if (params.createdAt !== undefined) {
     rumor.created_at = params.createdAt;

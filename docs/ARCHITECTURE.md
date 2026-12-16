@@ -138,6 +138,7 @@ kind 1059  gift wrap    ephemeral key; tags: [["p", recipient]]
       └ kind 1301 rumor UNSIGNED. pubkey = true sender.
                         created_at = now (the canonical timestamp)
                         tags: [["p", recipient], ["deliver", addr]…,
+                               ["delivered-to", mailbox],
                                ["wrapkey", hex(ephemeral wrap sk)]]
                         content: full RFC 2822 document
 ```
@@ -215,6 +216,11 @@ These are distinct, as in SMTP:
 - **Headers** (`To:`, `CC:`) — what recipients see. Always complete.
 - **`deliver` tags** — the envelope for *this hop*. Who the bridge must deliver
   to, and nobody else.
+- **`delivered-to` tags** — written by the bridge on inbound mail: the SMTP
+  envelope recipient (`RCPT TO`) it resolved to the recipient key. This is the
+  authoritative mailbox the message reached; the client uses it for per-alias
+  grouping and reply sender selection, since forwarding services can preserve
+  an unrelated original `To:` header.
 
 One gift wrap goes to the bridge regardless of how many legacy recipients there
 are; their addresses are `deliver` tags. Recipients who received a direct Nostr
@@ -342,7 +348,8 @@ behaviour, and bounces must say so specifically.
    - Lookup *error* → **451 temporary**, so it retries. Do not conflate these.
 3. Build rumor kind 1301, `pubkey = bridgePubkey`, content = **the original
    RFC 2822 byte-for-byte**. No reconstruction. Headers survive, so `From`,
-   `Message-ID` and `References` survive, so replies and threading work.
+   `Message-ID` and `References` survive, so replies and threading work. Carry
+   the resolved envelope recipient as a `delivered-to` tag.
 4. Seal with the bridge key, wrap with an ephemeral key.
 5. Publish to the recipient's **kind 10050** DM relays. NIP-17: *"Clients MUST
    only publish events to the relays listed in the recipient's kind 10050

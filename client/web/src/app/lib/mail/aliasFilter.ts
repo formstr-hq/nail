@@ -24,6 +24,7 @@ export function matchesAlias(
   const addresses = [
     ...email.to.map((a) => a.address),
     ...(email.cc ?? []).map((a) => a.address),
+    ...(email.deliveredTo ?? []),
     effectiveFrom.address,
   ]
   return addresses.some((a) => a.toLowerCase() === filter)

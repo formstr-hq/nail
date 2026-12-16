@@ -9,6 +9,7 @@ import { keySigner } from "./protocol/key-signer.js";
 import { bytesToMessageString, messageStringToBytes } from "./protocol/bytes.js";
 import { config } from "./config.js";
 import { buildRemoteMessage } from "./remote-mail.js";
+import { deliveredToTag } from "./protocol/mail.js";
 
 const bridgeSigner = keySigner(config.bridgePrivkey);
 
@@ -147,6 +148,10 @@ export async function handleMessage(
   // authoritative marker (see spam-marker.ts).
   const stamped = stampSpamMarker(raw);
   const messageRaw = bytesToMessageString(stamped);
+  // Record the envelope recipient we resolved and delivered to. Forwarded
+  // mail often keeps a different original To: header, so the client needs this
+  // authenticated fact to group the message under the right inbox.
+  const extraTags = [deliveredToTag(recipient)];
 
   // Very large messages are stored as one encrypted Blossom blob and delivered
   // as a small pointer. This avoids hundreds of chunk events for one email.
@@ -161,6 +166,7 @@ export async function handleMessage(
       recipientPubkey: lookup.pubkey,
       relays,
       signer: bridgeSigner,
+      extraTags,
     });
     if (remote) {
       const accepted = await Promise.all(
@@ -203,6 +209,7 @@ export async function handleMessage(
     outgoing,
     relays,
     Boolean(offload),
+    extraTags,
   );
   if (outcome === "too-large") {
     // Permanent: the message cannot fit a wrap the relays accept, and no
@@ -257,6 +264,7 @@ async function publishWithAttachmentFallback(
    *  in `attachments.txt`. Stripping it again would replace that link file
    *  with `attachments_error.txt`. */
   attachmentsOffloaded = false,
+  extraTags: string[][] = [],
 ): Promise<"full" | "stripped" | "chunked" | "failed" | "too-large"> {
   const publish = async (raw: string): Promise<boolean> => {
     try {
@@ -265,6 +273,7 @@ async function publishWithAttachmentFallback(
         recipientPubkey,
         signer: bridgeSigner,
         relays,
+        extraTags,
       });
     } catch (error) {
       console.error("nostr-bridge: publish threw:", (error as Error).message);
@@ -319,6 +328,7 @@ async function publishWithAttachmentFallback(
     signer: bridgeSigner,
     relays,
     maxChunks: config.maxChunkCount,
+    extraTags,
   });
 
   if (chunked.ok) {

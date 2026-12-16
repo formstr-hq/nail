@@ -76,7 +76,16 @@ function threadRefs(email: Email): string[] | undefined {
 function deliveredTo(email: Email, self: string[]): string | undefined {
   if (self.length === 0) return undefined
   const mine = new Map(self.map((a) => [a.trim().toLowerCase(), a.trim()]))
-  for (const { address } of [...email.to, ...(email.cc ?? []), email.fromHeader]) {
+  // The bridge-recorded envelope recipient is authoritative when present
+  // (forwarded mail can carry a different original To: header); the headers
+  // remain the fallback for older or direct Nostr mail.
+  const candidates = [
+    ...(email.deliveredTo ?? []).map((address) => ({ address })),
+    ...email.to,
+    ...(email.cc ?? []),
+    email.fromHeader,
+  ]
+  for (const { address } of candidates) {
     const trimmed = address.trim()
     const match = mine.get(trimmed.toLowerCase())
     // The npub mailbox is receive-only for the bridge and cannot hold a PGP

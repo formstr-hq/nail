@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { generateSecretKey, getPublicKey, getEventHash } from 'nostr-tools/pure'
-import { buildMailRumor, sealAndWrap, keySigner, splitMessage, chunkTags } from '@protocol'
+import { buildMailRumor, sealAndWrap, keySigner, splitMessage, chunkTags, deliveredToTag } from '@protocol'
 import { decodeGiftWrap, decodeRumor, decodeOrAssemble } from './receive'
 import { ChunkAssembler } from './chunkAssembler'
 import { clearProbeCache } from '@/app/lib/nostr/nip05'
@@ -114,6 +114,30 @@ describe('decodeGiftWrap stores raw sender facts, not a proof verdict', () => {
     expect(out.email.fromHeader.address).toBe('jack@example.org')
     expect(out.email.fromHeader.name).toBe('Jack')
     expect(out.email.senderPubkey).toBe(BRIDGE)
+  })
+
+  it('records the bridge envelope recipient separately from the original To header', async () => {
+    const raw = [
+      'From: sender@example.com',
+      'To: original@gmail.com',
+      'Subject: forwarded mail',
+      'Message-ID: <fwd@example.com>',
+      '',
+      'forwarded body',
+    ].join('\r\n')
+    const rumor = buildMailRumor({
+      senderPubkey: BRIDGE,
+      recipientPubkey: ME,
+      rfc2822: raw,
+      extraTags: [deliveredToTag('me@mailstr.app')],
+    })
+    const wrap = await sealAndWrap(rumor, ME, keySigner(BRIDGE_SK))
+    const out = await decodeGiftWrap(wrap, keySigner(ME_SK), ME)
+
+    expect(out).toHaveProperty('email')
+    if (!('email' in out)) return
+    expect(out.email.to.map((a) => a.address)).toEqual(['original@gmail.com'])
+    expect(out.email.deliveredTo).toEqual(['me@mailstr.app'])
   })
 
   it('keeps a header nothing backs too — refusal to display it is render-time', async () => {

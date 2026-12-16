@@ -3,6 +3,7 @@ import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { keySigner } from "./protocol/key-signer.js";
 import { unwrapAndVerify } from "./protocol/mail.js";
 import { parseRemoteMessageTag } from "./protocol/remote-message.js";
+import { deliveredToAddresses, deliveredToTag } from "./protocol/mail.js";
 import { buildRemoteMessage } from "./remote-mail.js";
 
 const share = vi.hoisted(() => ({
@@ -67,6 +68,7 @@ describe("buildRemoteMessage", () => {
       signer: keySigner(BRIDGE_SK),
       createdAt: 1_700_000_000,
       servers: ["https://blossom.example"],
+      extraTags: [deliveredToTag("me@mailstr.app")],
     });
 
     expect(share.upload).toHaveBeenCalledWith(
@@ -90,6 +92,7 @@ describe("buildRemoteMessage", () => {
     const meta = parseRemoteMessageTag(unwrapped.rumor.tags);
     expect(meta?.servers).toEqual(["https://blossom.example"]);
     expect(meta?.shareUrl).toContain("https://drive.formstr.app/#shared=");
+    expect(deliveredToAddresses(unwrapped.rumor.tags)).toEqual(["me@mailstr.app"]);
 
     // The pointer keeps identity/threading, drops the original body and
     // content headers, and includes the bearer link for old clients.

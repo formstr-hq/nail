@@ -5,6 +5,7 @@ import {
   parseImetaTags,
   readChunkMeta,
   parseRemoteMessageTag,
+  deliveredToAddresses,
   type ProtocolSigner,
   type Rumor,
   type UnwrapResult,
@@ -296,11 +297,13 @@ function partialFallbackEmail(
   },
 ): Email {
   const rawBody = new TextDecoder().decode(messageStringToBytes(rumor.content))
+  const deliveredTo = deliveredToAddresses(rumor.tags)
   return {
     id: opts.id,
     ...(opts.wrapIds ? { wrapIds: opts.wrapIds } : {}),
     fromHeader: { address: '' },
     to: [],
+    ...(deliveredTo.length ? { deliveredTo } : {}),
     subject: '(receiving message…)',
     body: rawBody,
     attachments: [],
@@ -403,6 +406,7 @@ export async function decodeRumor(
     })
 
     const ccAddresses = (parsed.cc ?? []).map(toDisplay)
+    const deliveredTo = deliveredToAddresses(rumor.tags)
     const remote = parseRemoteMessageTag(rumor.tags)
 
     const { inline, shared } = splitMimeAttachments(
@@ -423,6 +427,7 @@ export async function decodeRumor(
         fromHeader,
         to: (parsed.to ?? []).map(toDisplay),
         cc: ccAddresses.length ? ccAddresses : undefined,
+        ...(deliveredTo.length ? { deliveredTo } : {}),
         subject: parsed.subject ?? '(no subject)',
         body: linked.body,
         bodyHtml,
