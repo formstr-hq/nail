@@ -73,8 +73,11 @@ export function usePgpMessage(
   // only fail, never leak anything), just an ordering hint, so it's fine to
   // use even though these headers aren't otherwise treated as authoritative.
   const declaredRecipients = new Set(
-    [...(email?.to ?? []), ...(email?.cc ?? [])]
-      .map((a) => a.address)
+    [
+      ...(email?.to ?? []).map((a) => a.address),
+      ...(email?.cc ?? []).map((a) => a.address),
+      ...(email?.deliveredTo ?? []),
+    ]
       .filter((a): a is string => !!a)
       .map(keyringKey),
   )
