@@ -8,6 +8,7 @@ vi.hoisted(() => {
   process.env.LOCAL_DOMAINS = "mailstr.app";
   process.env.NOSTR_BRIDGE_NSEC = "11".repeat(32);
   process.env.BLOSSOM_SERVER_URL = "https://env.example";
+  process.env.BLOSSOM_FORMSTR_URL = "https://formstr.example";
   process.env.BRIDGE_RELAYS = "";
 });
 
@@ -119,38 +120,37 @@ describe("blossomServersFromEvents", () => {
 });
 
 describe("offloadAttachments", () => {
-  it("does not touch a message that already fits one wrap", async () => {
+  const pin = "a".repeat(64);
+  const formstr = "https://formstr.example";
+
+  it("does not touch a message with no attachments", async () => {
+    mockedShare.mockReset();
     expect(
       await offloadAttachments(Buffer.from("small"), {
-        recipientPubkey: "a".repeat(64),
+        recipientPubkey: pin,
         relays: [],
         recipient: "b@example.com",
       }),
     ).toBeNull();
+    expect(mockedShare).not.toHaveBeenCalled();
   });
 
-  it("uploads through the drive path and writes an attachments.txt link", async () => {
+  it("uploads a small attachment to Formstr Blossom with the bridge signer", async () => {
     mockedShare.mockReset();
     mockedShare.mockResolvedValue(shared);
 
-    const raw = await attachmentMessage();
-    const result = await offloadAttachments(raw, {
-      recipientPubkey: "a".repeat(64),
+    const result = await offloadAttachments(await attachmentMessage(1, 1_000), {
+      recipientPubkey: pin,
       relays: [],
       recipient: "b@example.com",
       userServers: ["https://user.example"],
     });
 
-    expect(mockedShare).toHaveBeenCalledWith(
-      expect.anything(),
-      { filename: "a0.pdf", mimeType: "application/pdf" },
-      {
-        servers: ["https://user.example", "https://env.example"],
-        relays: [],
-        deadline: expect.any(Number),
-        pinTo: "a".repeat(64),
-      },
-    );
+    expect(mockedShare).toHaveBeenCalledTimes(1);
+    const options = mockedShare.mock.calls[0]![2];
+    expect(options.servers).toEqual([formstr]);
+    expect(options.pinTo).toBe(pin);
+    expect(options.uploadSigner).toBeDefined();
     expect(result).not.toBeNull();
     expect(result!.links).toEqual([{ filename: "a.pdf", url: shared.shareUrl }]);
 
@@ -160,28 +160,50 @@ describe("offloadAttachments", () => {
     expect(parsed.attachments[0].content.toString()).toContain(shared.shareUrl);
   });
 
-  it("returns null when the drive upload fails, so the strip fallback runs", async () => {
+  it("falls back to the recipient's servers then the operator when Formstr rejects", async () => {
+    mockedShare.mockReset();
+    mockedShare.mockResolvedValueOnce(null).mockResolvedValueOnce(shared);
+
+    const result = await offloadAttachments(await attachmentMessage(), {
+      recipientPubkey: pin,
+      relays: [],
+      recipient: "b@example.com",
+      userServers: ["https://user.example"],
+    });
+
+    expect(mockedShare).toHaveBeenCalledTimes(2);
+    expect(mockedShare.mock.calls[0]![2].servers).toEqual([formstr]);
+    expect(mockedShare.mock.calls[0]![2].uploadSigner).toBeDefined();
+    const fallback = mockedShare.mock.calls[1]![2];
+    expect(fallback.servers).toEqual(["https://user.example", "https://env.example"]);
+    expect(fallback.pinTo).toBe(pin);
+    expect(fallback).not.toHaveProperty("uploadSigner");
+    expect(result).not.toBeNull();
+    expect(result!.links).toEqual([{ filename: "a.pdf", url: shared.shareUrl }]);
+  });
+
+  it("leaves a small attachment inline when Formstr rejects (unpaid or full)", async () => {
     mockedShare.mockReset();
     mockedShare.mockResolvedValue(null);
 
     expect(
-      await offloadAttachments(await attachmentMessage(), {
-        recipientPubkey: "a".repeat(64),
+      await offloadAttachments(await attachmentMessage(1, 1_000), {
+        recipientPubkey: pin,
         relays: [],
         recipient: "b@example.com",
         userServers: ["https://user.example"],
       }),
     ).toBeNull();
+    expect(mockedShare).toHaveBeenCalledTimes(1);
   });
 
-  it("is all-or-nothing when one of several attachments fails", async () => {
-    let call = 0;
+  it("returns null when both Formstr and fallback fail, so the strip fallback runs", async () => {
     mockedShare.mockReset();
-    mockedShare.mockImplementation(async () => (++call === 1 ? shared : null));
+    mockedShare.mockResolvedValue(null);
 
     expect(
-      await offloadAttachments(await attachmentMessage(2, 50_000), {
-        recipientPubkey: "a".repeat(64),
+      await offloadAttachments(await attachmentMessage(), {
+        recipientPubkey: pin,
         relays: [],
         recipient: "b@example.com",
         userServers: ["https://user.example"],
@@ -190,15 +212,39 @@ describe("offloadAttachments", () => {
     expect(mockedShare).toHaveBeenCalledTimes(2);
   });
 
+  it("is all-or-nothing when one of several attachments fails", async () => {
+    let formstrCalls = 0;
+    mockedShare.mockReset();
+    mockedShare.mockImplementation(async (_bytes, _input, options) => {
+      if (options.servers[0] === formstr) {
+        formstrCalls += 1;
+        return formstrCalls === 1 ? shared : null;
+      }
+      return null;
+    });
+
+    expect(
+      await offloadAttachments(await attachmentMessage(2, 50_000), {
+        recipientPubkey: pin,
+        relays: [],
+        recipient: "b@example.com",
+        userServers: ["https://user.example"],
+      }),
+    ).toBeNull();
+    expect(formstrCalls).toBe(2);
+  });
+
   it("returns null for an over-ceiling message with no attachments", async () => {
+    mockedShare.mockReset();
     const raw = Buffer.from(`Subject: big\r\n\r\n${"x".repeat(100_000)}`, "latin1");
     expect(
       await offloadAttachments(raw, {
-        recipientPubkey: "a".repeat(64),
+        recipientPubkey: pin,
         relays: [],
         recipient: "b@example.com",
       }),
     ).toBeNull();
+    expect(mockedShare).not.toHaveBeenCalled();
   });
 
   it("passes one upload deadline to every attachment", async () => {
@@ -212,7 +258,7 @@ describe("offloadAttachments", () => {
 
     try {
       const result = await offloadAttachments(await attachmentMessage(2, 50_000), {
-        recipientPubkey: "a".repeat(64),
+        recipientPubkey: pin,
         relays: [],
         recipient: "b@example.com",
         userServers: ["https://user.example"],

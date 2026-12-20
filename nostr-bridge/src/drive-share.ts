@@ -95,6 +95,14 @@ export async function uploadDriveShare(
     deadline: number;
     /** BUD-117 pin: ask compliant servers to pin this blob for the recipient. */
     pinTo?: string;
+    /**
+     * Override the upload signing identity. Defaults to a throwaway key per
+     * upload; the Formstr storage path passes the bridge key so NSO's default
+     * `_smtp` pin authorization accepts the upload for the recipient.
+     */
+    uploadSigner?: FileSigner;
+    /** Replicate to every listed server (default) or stop at the first accepted. */
+    strategy?: "fallback" | "replicate";
   },
 ): Promise<DriveShareAttachment | null> {
   const remaining = options.deadline - Date.now();
@@ -106,13 +114,13 @@ export async function uploadDriveShare(
     const encrypted = await encryptFile(plaintext);
     const uploadKey = generateSecretKey();
     const upload = await uploadEncryptedFile(encrypted, {
-      signer: pinUploadSigner(ephemeralSigner(uploadKey), options.pinTo),
+      signer: pinUploadSigner(options.uploadSigner ?? ephemeralSigner(uploadKey), options.pinTo),
       transport: createFetchBlossomTransport(),
       servers: options.servers,
       // Keep a copy on every candidate (recipient's servers + the operator).
       // The share metadata then lists all of them, so a reader can fall back
       // when its nearest/listed server is slow or unavailable.
-      strategy: "replicate",
+      strategy: options.strategy ?? "replicate",
       signal: controller.signal,
     });
 

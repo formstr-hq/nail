@@ -195,11 +195,12 @@ export async function handleMessage(
     }
   }
 
-  // Attachments that cannot fit one wrap are encrypted with the Formstr Drive
-  // SDK and uploaded to Blossom (recipient's BUD-03 servers first, then
-  // BLOSSOM_SERVER_URL). The rebuilt message carries their drive share links
-  // in an `attachments.txt` part. If that fails, the existing strip-and-notice
-  // fallback runs instead.
+  // Attachments are encrypted with the Formstr Drive SDK and offloaded to
+  // Blossom: Formstr Blossom first (charged to the recipient's storage), then
+  // for over-ceiling mail the recipient's BUD-03 servers and BLOSSOM_SERVER_URL.
+  // The rebuilt message carries their drive share links in an `attachments.txt`
+  // part. If that fails, inline delivery (small mail) or the existing
+  // strip-and-notice fallback (large mail) runs instead.
   const offload = await offloadAttachments(stamped, {
     recipientPubkey: lookup.pubkey,
     relays,
