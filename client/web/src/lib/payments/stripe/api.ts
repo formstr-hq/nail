@@ -78,9 +78,11 @@ export async function fetchPaymentCurrencies(): Promise<string[]> {
 export function fetchPaymentQuote(params: {
   product: 'mail' | 'workspace'
   currency: string
+  tierId?: string
   seats?: number
 }): Promise<PaymentQuote> {
   const query = new URLSearchParams({ product: params.product, currency: params.currency })
+  if (params.tierId !== undefined) query.set('tierId', params.tierId)
   if (params.seats !== undefined) query.set('seats', String(params.seats))
   return request<PaymentQuote>(`/api/payments/quote?${query}`)
 }

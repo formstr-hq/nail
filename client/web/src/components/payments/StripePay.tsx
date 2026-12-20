@@ -61,8 +61,9 @@ export default function StripePay({
   const currency =
     lockedCurrency ?? (rememberedCurrency && currencies.includes(rememberedCurrency) ? rememberedCurrency : 'usd')
   const seats = 'seats' in order ? order.seats : undefined
+  const tierId = order.product === 'mail' ? order.tierId ?? tier?.id : undefined
   // The quote is kept with the inputs it was asked for, so a stale one is ignored rather than cleared.
-  const quoteKey = [currency, priceUsd, order.product, seats].join(':')
+  const quoteKey = [currency, priceUsd, order.product, tierId, seats].join(':')
   const [quoteState, setQuoteState] = useState<{ key: string; quote: PaymentQuote | null; failed: boolean }>({
     key: '',
     quote: null,
@@ -92,7 +93,7 @@ export default function StripePay({
   useEffect(() => {
     if (currency === 'usd' || priceUsd == null) return
     let cancelled = false
-    fetchPaymentQuote({ product: order.product, currency, seats })
+    fetchPaymentQuote({ product: order.product, currency, tierId, seats })
       .then((next) => {
         if (!cancelled) setQuoteState({ key: quoteKey, quote: next, failed: false })
       })
@@ -102,7 +103,7 @@ export default function StripePay({
     return () => {
       cancelled = true
     }
-  }, [currency, priceUsd, order.product, seats, quoteKey])
+  }, [currency, priceUsd, order.product, tierId, seats, quoteKey])
 
   useEffect(() => {
     let cancelled = false

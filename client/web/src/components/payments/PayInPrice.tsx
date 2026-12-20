@@ -25,7 +25,7 @@ export default function PayInPrice({ tier, payIn }: PayInPriceProps) {
   useEffect(() => {
     if (payIn === 'sats' || payIn === 'usd') return
     let cancelled = false
-    fetchPaymentQuote({ product: 'mail', currency: payIn })
+    fetchPaymentQuote({ product: 'mail', currency: payIn, tierId: tier.id })
       .then((quote) => {
         if (!cancelled) setQuoteState({ key: quoteKey, quote, failed: false })
       })
@@ -35,7 +35,7 @@ export default function PayInPrice({ tier, payIn }: PayInPriceProps) {
     return () => {
       cancelled = true
     }
-  }, [payIn, quoteKey])
+  }, [payIn, quoteKey, tier.id])
 
   if (payIn === 'sats') {
     const amount = tier.pricing.priceSats
