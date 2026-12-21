@@ -99,6 +99,11 @@ jobs:
       - name: Install workspace deps
         run: pnpm install --frozen-lockfile
 
+      # client/web imports nostr-bridge protocol sources outside the workspace;
+      # link the web node_modules so TypeScript resolves nostr-tools there.
+      - name: Link bridge dependencies
+        run: ln -sfn "$PWD/client/web/node_modules" "$PWD/nostr-bridge/node_modules"
+
       # @capacitor/filesystem pins AGP 8.7.1, which Google Maven no longer
       # serves; keep this in sync with docs/RELEASE.md.
       - name: Patch @capacitor/filesystem AGP version
