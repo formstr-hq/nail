@@ -139,8 +139,15 @@ export const config = {
   // 451/552 retry, to reach only the permissive relays.
   maxWrappableMessageBytes: Math.floor(relayMaxEventBytes / WRAP_INFLATION),
 
-  // Stop-gap: a free public server. Move this default to
-  // https://blossom.formstr.app once paid accounts are available for users.
+  // Formstr Blossom first for inbound attachments: paying npubs' storage is
+  // charged via a BUD pinning `p` tag signed by the bridge identity. Set to an
+  // empty string to disable the Formstr attempt and go straight to fallback.
+  blossomFormstrUrl:
+    process.env.BLOSSOM_FORMSTR_URL === ""
+      ? ""
+      : process.env.BLOSSOM_FORMSTR_URL ?? "https://blossom.formstr.app",
+  // Stop-gap operator fallback when the recipient has no Formstr storage, it
+  // is full, or Formstr Blossom is unavailable.
   blossomServerUrl: process.env.BLOSSOM_SERVER_URL ?? "https://nostr.download",
   bridgeDomain: process.env.BRIDGE_DOMAIN ?? "",
   // Domains this deployment accepts mail for and serves NIP-05 records for.

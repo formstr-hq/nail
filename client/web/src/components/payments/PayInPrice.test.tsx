@@ -42,7 +42,7 @@ describe('PayInPrice', () => {
     })
     render(<PayInPrice tier={tier} payIn="eur" />)
     expect(await screen.findByText(/1[.,]38/)).toBeTruthy()
-    expect(api.fetchPaymentQuote).toHaveBeenCalledWith({ product: 'mail', currency: 'eur' })
+    expect(api.fetchPaymentQuote).toHaveBeenCalledWith({ product: 'mail', currency: 'eur', tierId: 'base' })
   })
 
   it('shows a dash when the rate cannot be loaded', async () => {

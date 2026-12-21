@@ -173,7 +173,7 @@ describe('StripePay', () => {
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Card currency' }), 'eur')
     expect(await screen.findByText(/4[.,]60/)).toBeTruthy()
     expect(screen.getByText(/final price may change with the exchange rate/)).toBeTruthy()
-    expect(api.fetchPaymentQuote).toHaveBeenCalledWith({ product: 'mail', currency: 'eur', seats: undefined })
+    expect(api.fetchPaymentQuote).toHaveBeenCalledWith({ product: 'mail', currency: 'eur', tierId: 'base', seats: undefined })
 
     await user.click(screen.getByRole('button', { name: /^pay$/i }))
     expect(api.createCheckout).toHaveBeenCalledWith(signer, expect.objectContaining({ currency: 'eur', expectedPriceUsd: 500 }))
@@ -196,7 +196,7 @@ describe('StripePay', () => {
     expect(await screen.findByText(/4[.,]60/)).toBeTruthy()
     expect(screen.queryByRole('combobox', { name: 'Card currency' })).toBeNull()
     expect(api.fetchPaymentCurrencies).not.toHaveBeenCalled()
-    expect(api.fetchPaymentQuote).toHaveBeenCalledWith({ product: 'mail', currency: 'eur', seats: undefined })
+    expect(api.fetchPaymentQuote).toHaveBeenCalledWith({ product: 'mail', currency: 'eur', tierId: 'base', seats: undefined })
 
     await user.click(screen.getByRole('button', { name: /^pay$/i }))
     expect(api.createCheckout).toHaveBeenCalledWith(signer, expect.objectContaining({ currency: 'eur' }))

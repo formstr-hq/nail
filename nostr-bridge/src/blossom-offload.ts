@@ -12,13 +12,18 @@
  * that files were attached.
  *
  * Server order, per product requirement:
- *   1. the recipient's own BUD-03 `kind:10063` servers, in order;
- *   2. if they have none, or every one of theirs fails, the operator's
- *      `BLOSSOM_SERVER_URL`.
+ *   1. Formstr Blossom (`BLOSSOM_FORMSTR_URL`) for the recipient's own storage,
+ *      signed by the bridge identity and pinned to the recipient via a `p` tag
+ *      so NSO charges the recipient's allowance. NSO rejects unpaid/full
+ *      accounts before accepting the blob.
+ *   2. If that fails (no storage, quota full, unavailable) and the message is
+ *      over the single-wrap ceiling: the recipient's own BUD-03 `kind:10063`
+ *      servers, then the operator's `BLOSSOM_SERVER_URL`, using throwaway keys.
  *
- * Any failure (no server accepts, parse/rebuild fails) returns null and the
- * caller keeps the existing strip-and-notice fallback: the mail still arrives,
- * just without the file.
+ * Small attachments for non-paying/full recipients stay inline (return null),
+ * matching the previous behaviour. Any failure returns null and the caller
+ * keeps the existing strip-and-notice fallback: the mail still arrives, just
+ * without the file.
  */
 
 import { simpleParser } from "mailparser";
@@ -26,6 +31,7 @@ import type { Event } from "nostr-tools";
 import { getEventHash, verifyEvent } from "nostr-tools/pure";
 import { config } from "./config.js";
 import { uploadDriveShare } from "./drive-share.js";
+import { keySigner } from "./protocol/key-signer.js";
 import { RelayWebSocket } from "./relay-socket.js";
 import { isPgpMime, stripAttachments } from "./stripAttachments.js";
 import type { AttachmentShareLink } from "./protocol/attachment-links.js";
@@ -171,8 +177,9 @@ export async function fetchBlossomServers(
 
 /**
  * Encrypt and upload every attachment, then rebuild the message without them.
- * Returns null when the message fits a wrap, has nothing to offload, is
- * PGP/MIME, or any upload fails (the caller then strips with the notice).
+ * Returns null when the message has nothing to offload, is PGP/MIME, or every
+ * applicable upload fails (the caller then keeps inline attachments or strips
+ * with the notice as before).
  */
 export async function offloadAttachments(
   raw: Buffer,
@@ -184,10 +191,6 @@ export async function offloadAttachments(
     userServers?: string[];
   },
 ): Promise<OffloadResult | null> {
-  // Only the over-ceiling case would otherwise strip; leave small inline
-  // attachments alone so they keep travelling inside the wrap.
-  if (raw.length <= config.maxWrappableMessageBytes) return null;
-
   let parsed;
   try {
     parsed = await simpleParser(raw);
@@ -199,6 +202,84 @@ export async function offloadAttachments(
     return null;
   }
   if (parsed.attachments.length === 0 || isPgpMime(parsed)) return null;
+
+  const overCeiling = raw.length > config.maxWrappableMessageBytes;
+  const shareRelays = [...new Set([...params.relays, ...config.bridgeRelays])];
+  const deadline = Date.now() + UPLOAD_BUDGET_MS;
+  const startedAt = Date.now();
+
+  const uploadAll = async (
+    servers: readonly string[],
+    options: { uploadSigner?: ReturnType<typeof keySigner>; label: string },
+  ): Promise<AttachmentShareLink[] | null> => {
+    const links: AttachmentShareLink[] = [];
+    for (const attachment of parsed.attachments) {
+      const bytes = Buffer.isBuffer(attachment.content)
+        ? attachment.content
+        : Buffer.from(attachment.content);
+      // All-or-nothing: a partial link list would silently drop the attachments
+      // that failed, so any failure returns null and the caller delivers the
+      // body with the existing attachments_error.txt notice instead.
+      const shared = await uploadDriveShare(
+        bytes,
+        {
+          filename: attachment.filename || "attachment",
+          mimeType: attachment.contentType || "application/octet-stream",
+        },
+        {
+          servers,
+          relays: shareRelays,
+          deadline,
+          pinTo: params.recipientPubkey,
+          ...(options.uploadSigner ? { uploadSigner: options.uploadSigner } : {}),
+        },
+      );
+      if (!shared) return null;
+      console.log(
+        `nostr-bridge: uploaded attachment for ${params.recipient} to ${options.label} ${shared.server} ` +
+          `(${bytes.length} bytes)`,
+      );
+      links.push({ filename: shared.filename, url: shared.shareUrl });
+    }
+    return links;
+  };
+
+  const rebuild = async (
+    links: AttachmentShareLink[],
+    via: string,
+  ): Promise<OffloadResult | null> => {
+    let stripped: string | null;
+    try {
+      stripped = await stripAttachments(raw, { notice: false, links });
+    } catch (error) {
+      console.warn(
+        `nostr-bridge: rebuild after upload failed for ${params.recipient}: ` +
+          `${(error as Error).message}`,
+      );
+      return null;
+    }
+    if (!stripped) return null;
+    console.log(
+      `nostr-bridge: offloaded ${links.length} attachment(s) for ${params.recipient} ` +
+        `to ${via} in ${Date.now() - startedAt}ms; delivering the body with drive share links`,
+    );
+    return { raw: stripped, links };
+  };
+
+  // 1. Formstr Blossom: paying recipients get attachments in their own storage.
+  const formstrUrl = normalizeServer(config.blossomFormstrUrl);
+  if (formstrUrl) {
+    const bridgeSigner = keySigner(config.bridgePrivkey);
+    const links = await uploadAll([formstrUrl], {
+      uploadSigner: bridgeSigner,
+      label: "Formstr Blossom",
+    });
+    if (links) return rebuild(links, formstrUrl);
+  }
+
+  // 2. Fallback: only large mail needed offload before; small attachments stay
+  // inline when the Formstr upload fails (no storage, full, unavailable).
+  if (!overCeiling) return null;
 
   let userServers: string[] = params.userServers ?? [];
   if (params.userServers === undefined) {
@@ -213,57 +294,7 @@ export async function offloadAttachments(
   }
   const candidates = blossomCandidates(userServers, config.blossomServerUrl);
   if (candidates.length === 0) return null;
-
-  const links: AttachmentShareLink[] = [];
-  const startedAt = Date.now();
-  const deadline = startedAt + UPLOAD_BUDGET_MS;
-  // Publish the share to the recipient's DM relays and the bridge's own set.
-  // The link's relay hints are whatever accepted it, so the extra copies make
-  // the share resolvable from the app's default relays too.
-  const shareRelays = [...new Set([...params.relays, ...config.bridgeRelays])];
-  for (const attachment of parsed.attachments) {
-    const bytes = Buffer.isBuffer(attachment.content)
-      ? attachment.content
-      : Buffer.from(attachment.content);
-    // All-or-nothing: a partial link list would silently drop the attachments
-    // that failed, so any failure returns null and the caller delivers the
-    // body with the existing attachments_error.txt notice instead.
-    const shared = await uploadDriveShare(
-      bytes,
-      {
-        filename: attachment.filename || "attachment",
-        mimeType: attachment.contentType || "application/octet-stream",
-      },
-      {
-        servers: candidates,
-        relays: shareRelays,
-        deadline,
-        pinTo: params.recipientPubkey,
-      },
-    );
-    if (!shared) return null;
-    console.log(
-      `nostr-bridge: uploaded attachment for ${params.recipient} to ${shared.server} ` +
-        `(${bytes.length} bytes)`,
-    );
-    links.push({ filename: shared.filename, url: shared.shareUrl });
-  }
-
-  let stripped: string | null;
-  try {
-    stripped = await stripAttachments(raw, { notice: false, links });
-  } catch (error) {
-    console.warn(
-      `nostr-bridge: rebuild after upload failed for ${params.recipient}: ` +
-        `${(error as Error).message}`,
-    );
-    return null;
-  }
-  if (!stripped) return null;
-
-  console.log(
-    `nostr-bridge: offloaded ${links.length} attachment(s) for ${params.recipient} ` +
-      `in ${Date.now() - startedAt}ms; delivering the body with drive share links`,
-  );
-  return { raw: stripped, links };
+  const fallbackLinks = await uploadAll(candidates, { label: "fallback Blossom" });
+  if (!fallbackLinks) return null;
+  return rebuild(fallbackLinks, "fallback Blossom");
 }
