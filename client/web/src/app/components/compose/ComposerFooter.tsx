@@ -4,7 +4,8 @@ import type { NoEncryptReason } from '@/app/hooks/compose/useComposerEncryption'
 
 /**
  * The composer footer: From picker on the left, the encryption lock + Send on
- * the right.
+ * the right. On phones Send lives in the header instead (`showSend` false) so
+ * the soft keyboard cannot cover it.
  */
 export function ComposerFooter(props: {
   fromAddress: string
@@ -29,6 +30,7 @@ export function ComposerFooter(props: {
   canSend: boolean
   onSend: () => void
   onAddAttachments: () => void
+  showSend?: boolean
 }) {
   const {
     fromAddress,
@@ -51,6 +53,7 @@ export function ComposerFooter(props: {
     canSend,
     onSend,
     onAddAttachments,
+    showSend = true,
   } = props
 
   return (
@@ -186,9 +189,11 @@ export function ComposerFooter(props: {
           </>
         )}
       </div>
-      <Button variant="primary" onClick={onSend} disabled={!canSend}>
-        {sending ? 'Sending…' : 'Send'}
-      </Button>
+      {showSend && (
+        <Button variant="primary" onClick={onSend} disabled={!canSend}>
+          {sending ? 'Sending…' : 'Send'}
+        </Button>
+      )}
     </div>
   )
 }

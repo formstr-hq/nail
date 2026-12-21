@@ -1,5 +1,5 @@
 import { Button, IconButton } from '@/app/components/ui/Button'
-import { XIcon, MinimizeIcon, ExpandIcon } from '@/app/components/ui/icons'
+import { XIcon, MinimizeIcon, ExpandIcon, SendIcon } from '@/app/components/ui/icons'
 
 /** The docked-pill form the composer takes when minimized on desktop. */
 export function ComposerMinimized({
@@ -25,15 +25,19 @@ export function ComposerMinimized({
   )
 }
 
-/** Title bar: reply/new label plus minimize and close. */
+/** Title bar: reply/new label plus minimize and close. On phones it also
+ *  carries Send (pass `send`), Gmail-style: a Send button in the footer sits
+ *  behind the soft keyboard while typing, the top bar never does. */
 export function ComposerHeader({
   isReply,
   onMinimize,
   onClose,
+  send,
 }: {
   isReply: boolean
   onMinimize: () => void
   onClose: () => void
+  send?: { sending: boolean; canSend: boolean; onSend: () => void }
 }) {
   return (
     <div className="flex items-center gap-1 border-b border-border px-3 py-2">
@@ -44,6 +48,20 @@ export function ComposerHeader({
       <IconButton title="Close" onClick={onClose}>
         <XIcon className="h-4 w-4" />
       </IconButton>
+      {send && (
+        <button
+          type="button"
+          onClick={send.onSend}
+          disabled={!send.canSend}
+          aria-label={send.sending ? 'Sending…' : 'Send'}
+          title={send.sending ? 'Sending…' : 'Send'}
+          // A 40px target, larger than the other header icons: it is the
+          // primary action and the one thumbed most on a phone.
+          className="ml-1 inline-flex h-10 w-10 flex-none items-center justify-center rounded-full text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <SendIcon className={`h-5 w-5 ${send.sending ? 'animate-pulse' : ''}`} />
+        </button>
+      )}
     </div>
   )
 }
