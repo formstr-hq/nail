@@ -122,9 +122,10 @@ jobs:
       # artifacts.
       - name: Build unsigned direct release APK and AAB
         working-directory: client/android
-        run: ./gradlew assembleDirectRelease bundleDirectRelease --no-daemon --console=plain \
-          -PappVersionName="${{ steps.version.outputs.version }}" \
-          -PappVersionCode="${{ steps.version.outputs.version_code }}"
+        run: |
+          ./gradlew assembleDirectRelease bundleDirectRelease --no-daemon --console=plain \
+            -PappVersionName="${{ steps.version.outputs.version }}" \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}"
 
       - name: Collect unsigned APK/AAB artifact
         env:
