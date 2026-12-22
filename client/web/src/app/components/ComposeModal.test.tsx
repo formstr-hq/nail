@@ -27,6 +27,11 @@ vi.mock('@/app/lib/pgp/session', () => ({
   setSessionPassphrase: vi.fn(),
 }))
 
+const blossomMocks = vi.hoisted(() => ({ fetchBlossomServerList: vi.fn() }))
+vi.mock('@/app/lib/nostr/blossom', () => ({
+  fetchBlossomServerList: blossomMocks.fetchBlossomServerList,
+}))
+
 import { sendMail } from '@/app/lib/mail/send'
 
 const CTX: ResolveContext = {
@@ -66,6 +71,11 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: {}, loaded: true, loading: false })
   useComposeOverlay.setState({ draft: null, minimized: false })
   useBridgeStore.setState({ probes: [], nip05: {} })
+  blossomMocks.fetchBlossomServerList.mockReset()
+  blossomMocks.fetchBlossomServerList.mockResolvedValue({
+    servers: ['https://blossom.formstr.app'],
+    hasList: false,
+  })
 })
 
 describe('ComposeModal happy path', () => {
@@ -84,6 +94,27 @@ describe('ComposeModal happy path', () => {
     expect(call.subject).toBe('Greetings')
     expect(call.body).toContain('Hello from the test suite.')
     expect(PROPS.onClose).toHaveBeenCalled()
+  })
+
+  it('attaches files and sends them to the configured attachment server', async () => {
+    const user = userEvent.setup()
+    render(<ComposeModal {...PROPS} />)
+
+    const file = new File(['hello attachment'], 'notes.txt', { type: 'text/plain' })
+    await user.upload(screen.getByLabelText('Choose files to attach'), file)
+    expect(screen.getByText('notes.txt')).toBeInTheDocument()
+
+    await user.type(screen.getByPlaceholderText('npub, name@domain, or an email address'), 'friend@mailstr.app')
+    await user.type(screen.getByPlaceholderText('What is this about?'), 'Files')
+    await user.type(screen.getByPlaceholderText('Write your message'), 'See attached.')
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+
+    await waitFor(() => expect(sendMail).toHaveBeenCalledTimes(1))
+    const call = vi.mocked(sendMail).mock.calls[0][0]
+    expect(call.attachmentServers).toEqual(['https://blossom.formstr.app'])
+    expect(call.attachments).toHaveLength(1)
+    expect(call.attachments![0].filename).toBe('notes.txt')
+    expect(new TextDecoder().decode(call.attachments![0].data)).toBe('hello attachment')
   })
 
   it('prefills a reply draft and focuses the body', () => {

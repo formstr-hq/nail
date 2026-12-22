@@ -304,7 +304,7 @@ export function EmailList({ status, onRetry }: { status: InboxStatus; onRetry: (
       {status.phase === 'error' ? (
         <ListState
           icon={<AlertIcon className="h-6 w-6" />}
-          title="Can't reach your relays"
+          title="Can't reach your mail server"
           body={status.message}
           action={
             <Button size="sm" onClick={onRetry} className="mt-1">
@@ -337,7 +337,7 @@ export function EmailList({ status, onRetry }: { status: InboxStatus; onRetry: (
       ) : status.phase === 'connecting' || status.decoding > 0 ? (
         <ListState
           icon={<InboxIcon className="h-6 w-6 animate-pulse" />}
-          title={status.phase === 'connecting' ? 'Connecting to relays' : 'Reading your mail'}
+          title={status.phase === 'connecting' ? 'Connecting to your mail server' : 'Reading your mail'}
           body={
             status.decoding > 0
               ? // Each wrap costs a signer call, so this is genuinely slow

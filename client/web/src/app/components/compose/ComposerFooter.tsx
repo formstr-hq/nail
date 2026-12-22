@@ -1,5 +1,5 @@
 import { Button } from '@/app/components/ui/Button'
-import { LockIcon, LockOpenIcon } from '@/app/components/ui/icons'
+import { LockIcon, LockOpenIcon, PaperclipIcon } from '@/app/components/ui/icons'
 import type { NoEncryptReason } from '@/app/hooks/compose/useComposerEncryption'
 
 /**
@@ -28,6 +28,7 @@ export function ComposerFooter(props: {
   sending: boolean
   canSend: boolean
   onSend: () => void
+  onAddAttachments: () => void
 }) {
   const {
     fromAddress,
@@ -49,6 +50,7 @@ export function ComposerFooter(props: {
     sending,
     canSend,
     onSend,
+    onAddAttachments,
   } = props
 
   return (
@@ -107,6 +109,16 @@ export function ComposerFooter(props: {
           </button>
         )}
       </div>
+      <button
+        type="button"
+        onClick={onAddAttachments}
+        disabled={sending}
+        title="Attach files"
+        aria-label="Attach files"
+        className="flex h-8 w-8 flex-none items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+      >
+        <PaperclipIcon className="h-4 w-4" />
+      </button>
       <div className="relative flex-none">
         <button
           type="button"

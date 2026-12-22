@@ -5,7 +5,17 @@ import { useThemeStore } from '@/app/store/theme'
 import { useDevStore } from '@/app/store/dev'
 import { useOwnedAddresses } from '@/app/hooks/useOwnedAddresses'
 import { useBridgeAddress, useSenderDraft } from '@/app/hooks/useSenderDraft'
-import { fetchDmRelayList, publishDmRelays } from '@/app/lib/nostr/relays'
+import { fetchDmRelayList, publishDmRelays, sameRelayList } from '@/app/lib/nostr/relays'
+import {
+  fetchBlossomServerList,
+  publishBlossomServers,
+} from '@/app/lib/nostr/blossom'
+import { FORMSTR_RELAY_URL, FORMSTR_BLOSSOM_URL } from '@/app/lib/nostr/constants'
+import {
+  effectiveServers,
+  hasUsableServer,
+  splitServerList,
+} from '@/app/lib/servers'
 import { Button, IconButton } from '@/app/components/ui/Button'
 import { XIcon, AlertIcon, BackIcon, ChevronRightIcon } from '@/app/components/ui/icons'
 import { SECTIONS, type SectionId } from '@/app/components/settings/sections'
@@ -15,6 +25,7 @@ export type { SectionId } from '@/app/components/settings/sections'
 import { AddressesSection } from '@/app/components/settings/sections/AddressesSection'
 import { WorkspaceSection } from '@/app/components/settings/sections/WorkspaceSection'
 import { RelaysSection } from '@/app/components/settings/sections/RelaysSection'
+import { AttachmentsSection } from '@/app/components/settings/sections/AttachmentsSection'
 import { ComposingSection } from '@/app/components/settings/sections/ComposingSection'
 import { FoldersSection } from '@/app/components/settings/sections/FoldersSection'
 import { AppearanceSection } from '@/app/components/settings/sections/AppearanceSection'
@@ -67,26 +78,53 @@ export function SettingsModal({
   // flag is inert — the rail and content always show side by side.
   const [mobileDetail, setMobileDetail] = useState(initialSection != null)
 
-  // Inbox (kind-10050) relays. `null` while loading; the ref holds the fetched
-  // baseline so Save only republishes when the list actually changed — signing
-  // a fresh event on every Save would be wasteful.
-  const [relays, setRelays] = useState<string[] | null>(null)
+  // Server choices: Formstr's defaults are on unless the synced settings say
+  // otherwise. `extras` holds user-added servers; null while loading.
+  const [relayDefaultOn, setRelayDefaultOn] = useState(
+    settings.formstrRelayEnabled !== false,
+  )
+  const [blossomDefaultOn, setBlossomDefaultOn] = useState(
+    settings.formstrBlossomEnabled !== false,
+  )
+  const [relayExtras, setRelayExtras] = useState<string[] | null>(null)
+  const [blossomExtras, setBlossomExtras] = useState<string[] | null>(null)
   const initialRelaysRef = useRef<string[] | null>(null)
+  const initialBlossomsRef = useRef<string[] | null>(null)
+
   useEffect(() => {
     if (!account) return
     let alive = true
+    const relayDefault = settings.formstrRelayEnabled !== false
+    const blossomDefault = settings.formstrBlossomEnabled !== false
     fetchDmRelayList(account.pubkey)
       .then((res) => {
         if (!alive) return
-        setRelays(res.relays)
-        initialRelaysRef.current = res.relays
+        const { extras } = splitServerList(res.relays, FORMSTR_RELAY_URL)
+        setRelayExtras(extras)
+        initialRelaysRef.current = effectiveServers(relayDefault, FORMSTR_RELAY_URL, extras)
       })
       .catch(() => {
-        if (alive) setRelays([])
+        if (!alive) return
+        setRelayExtras([])
+        initialRelaysRef.current = effectiveServers(relayDefault, FORMSTR_RELAY_URL, [])
+      })
+    fetchBlossomServerList(account.pubkey)
+      .then((res) => {
+        if (!alive) return
+        const { extras } = splitServerList(res.servers, FORMSTR_BLOSSOM_URL)
+        setBlossomExtras(extras)
+        initialBlossomsRef.current = effectiveServers(blossomDefault, FORMSTR_BLOSSOM_URL, extras)
+      })
+      .catch(() => {
+        if (!alive) return
+        setBlossomExtras([])
+        initialBlossomsRef.current = effectiveServers(blossomDefault, FORMSTR_BLOSSOM_URL, [])
       })
     return () => {
       alive = false
     }
+    // Seed once when the modal opens; subsequent saves commit through the store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account])
 
   useEffect(() => {
@@ -102,25 +140,47 @@ export function SettingsModal({
       setError('Your session is locked — sign in again to save settings')
       return
     }
+    if (relayExtras === null || blossomExtras === null) return
+    const effectiveRelays = effectiveServers(relayDefaultOn, FORMSTR_RELAY_URL, relayExtras)
+    const effectiveBlossoms = effectiveServers(
+      blossomDefaultOn,
+      FORMSTR_BLOSSOM_URL,
+      blossomExtras,
+    )
+    if (!effectiveRelays.length || !effectiveBlossoms.length) {
+      setError('Add at least one server for mail and attachments')
+      return
+    }
     setSaving(true)
     setError('')
     try {
-      // Publish the inbox relay list first (its own kind-10050 event) when it
-      // changed, then the encrypted settings. Order matters only in that a
-      // relay-publish failure should surface before we close.
+      // Publish the server lists (kind 10050 for mail, kind 10063 for
+      // attachments) only when they changed, then save the encrypted settings
+      // including the Formstr-default on/off flags.
       const relaysChanged =
-        relays !== null &&
         initialRelaysRef.current !== null &&
-        (relays.length !== initialRelaysRef.current.length ||
-          relays.some((r, i) => r !== initialRelaysRef.current![i]))
+        !sameRelayList(effectiveRelays, initialRelaysRef.current)
       if (relaysChanged) {
-        await publishDmRelays(relays!, account.pubkey, active)
-        initialRelaysRef.current = relays
+        await publishDmRelays(effectiveRelays, account.pubkey, active, {
+          includeDefault: relayDefaultOn,
+        })
+        initialRelaysRef.current = effectiveRelays
+      }
+      const blossomsChanged =
+        initialBlossomsRef.current !== null &&
+        !sameRelayList(effectiveBlossoms, initialBlossomsRef.current)
+      if (blossomsChanged) {
+        await publishBlossomServers(effectiveBlossoms, account.pubkey, active, {
+          includeDefault: blossomDefaultOn,
+        })
+        initialBlossomsRef.current = effectiveBlossoms
       }
       await save(
         {
           senderAddress: senderDraft.senderAddress || undefined,
           signature: signature || undefined,
+          formstrRelayEnabled: relayDefaultOn,
+          formstrBlossomEnabled: blossomDefaultOn,
         },
         account.pubkey,
         active,
@@ -248,7 +308,25 @@ export function SettingsModal({
                 <WorkspaceSection active={active} onOpen={onOpenWorkspace} />
               )}
 
-              {section === 'relays' && <RelaysSection relays={relays} onChange={setRelays} />}
+              {section === 'relays' && (
+                <RelaysSection
+                  loading={relayExtras === null}
+                  defaultEnabled={relayDefaultOn}
+                  onDefaultChange={setRelayDefaultOn}
+                  extras={relayExtras ?? []}
+                  onExtrasChange={setRelayExtras}
+                />
+              )}
+
+              {section === 'attachments' && (
+                <AttachmentsSection
+                  loading={blossomExtras === null}
+                  defaultEnabled={blossomDefaultOn}
+                  onDefaultChange={setBlossomDefaultOn}
+                  extras={blossomExtras ?? []}
+                  onExtrasChange={setBlossomExtras}
+                />
+              )}
 
               {section === 'composing' && (
                 <ComposingSection signature={signature} onChange={setSignature} />
@@ -272,9 +350,9 @@ export function SettingsModal({
               {section === 'help' && <HelpSection />}
 
               <p className="mt-auto border-t border-border pt-4 text-[11px] leading-relaxed text-subtle">
-                Your address, signature, folders and labels are encrypted and
-                synced to your relays as a kind 30078 event. Theme is kept on
-                this device only.
+                Your address, signature, folders, labels and server choices are
+                encrypted and synced across your devices. Theme is kept on this
+                device only.
               </p>
             </div>
           </div>
@@ -289,7 +367,17 @@ export function SettingsModal({
 
         <div className="flex flex-none justify-end gap-2 border-t border-border px-4 py-3">
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={handleSave} disabled={saving}>
+          <Button
+            variant="primary"
+            onClick={handleSave}
+            disabled={
+              saving ||
+              relayExtras === null ||
+              blossomExtras === null ||
+              !hasUsableServer(relayDefaultOn, relayExtras ?? []) ||
+              !hasUsableServer(blossomDefaultOn, blossomExtras ?? [])
+            }
+          >
             {saving ? 'Saving…' : 'Save changes'}
           </Button>
         </div>

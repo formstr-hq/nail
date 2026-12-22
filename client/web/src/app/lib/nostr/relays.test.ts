@@ -110,7 +110,7 @@ describe('publishDmRelays', () => {
   })
 
   it('rejects an empty relay set', async () => {
-    await expect(publishDmRelays([], PUBKEY, active)).rejects.toThrow(/at least one relay/i)
+    await expect(publishDmRelays([], PUBKEY, active)).rejects.toThrow(/at least one mail server/i)
     expect(publish).not.toHaveBeenCalled()
   })
 

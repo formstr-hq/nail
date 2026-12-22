@@ -1,0 +1,105 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { ProtocolSigner } from '@protocol'
+
+const driveMocks = vi.hoisted(() => ({
+  encryptFile: vi.fn(),
+  uploadEncryptedFile: vi.fn(),
+  createFetchBlossomTransport: vi.fn(() => ({ transport: true })),
+}))
+
+vi.mock('@formstr/drive-sdk', () => driveMocks)
+
+import { buildImetaTag, uploadMailAttachments } from './attachmentUpload'
+
+const signer: ProtocolSigner = {
+  getPublicKey: vi.fn(async () => 'a'.repeat(64)),
+  nip44Encrypt: vi.fn(),
+  nip44Decrypt: vi.fn(),
+  signEvent: vi.fn(async (event) => ({ ...event, id: 'id', sig: 'sig' })),
+}
+
+beforeEach(() => {
+  driveMocks.encryptFile.mockReset()
+  driveMocks.uploadEncryptedFile.mockReset()
+  driveMocks.encryptFile.mockResolvedValue({
+    bytes: new Uint8Array([1, 2, 3]),
+    blobHash: 'b'.repeat(64),
+    encryptionKey: 'c'.repeat(64),
+    unencryptedFileHash: 'd'.repeat(64),
+    size: 3,
+    chunkSize: 65536,
+  })
+  driveMocks.uploadEncryptedFile.mockResolvedValue({
+    landed: ['https://blossom.example', 'https://backup.example'],
+    failures: [],
+  })
+})
+
+describe('buildImetaTag', () => {
+  it('writes the NIP-FS fields the reader parses', () => {
+    const tag = buildImetaTag({
+      url: 'https://blossom.example/blob',
+      filename: 'notes.txt',
+      contentType: 'text/plain',
+      encryptionKey: 'c'.repeat(64),
+      blobHash: 'b'.repeat(64),
+      unencryptedFileHash: 'd'.repeat(64),
+      size: 42,
+    })
+    expect(tag).toEqual([
+      'imeta',
+      'url https://blossom.example/blob',
+      'filename notes.txt',
+      'm text/plain',
+      'size 42',
+      `x ${'b'.repeat(64)}`,
+      `ox ${'d'.repeat(64)}`,
+      `decryption-key ${'c'.repeat(64)}`,
+    ])
+  })
+})
+
+describe('uploadMailAttachments', () => {
+  it('encrypts, uploads to every selected server, and builds one imeta per file', async () => {
+    const tags = await uploadMailAttachments(
+      [{ filename: 'notes.txt', contentType: 'text/plain', data: new Uint8Array([1, 2, 3]) }],
+      { servers: ['https://blossom.example', 'https://backup.example'], signer },
+    )
+
+    expect(tags).toHaveLength(1)
+    expect(tags[0]).toContain('url https://blossom.example/' + 'b'.repeat(64))
+    expect(driveMocks.uploadEncryptedFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        servers: ['https://blossom.example', 'https://backup.example'],
+        strategy: 'replicate',
+      }),
+    )
+    const uploadSigner = driveMocks.uploadEncryptedFile.mock.calls[0][1].signer as {
+      signEvent: (e: { kind: number }) => Promise<unknown>
+    }
+    await uploadSigner.signEvent({ kind: 24242 })
+    expect(signer.signEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 24242, pubkey: 'a'.repeat(64) }),
+    )
+  })
+
+  it('fails clearly when no attachment server is configured', async () => {
+    await expect(
+      uploadMailAttachments(
+        [{ filename: 'a.txt', contentType: 'text/plain', data: new Uint8Array([1]) }],
+        { servers: [], signer },
+      ),
+    ).rejects.toThrow(/attachment server/i)
+  })
+
+  it('names the file when a server refuses the upload', async () => {
+    driveMocks.uploadEncryptedFile.mockRejectedValue(new Error('all servers failed'))
+    await expect(
+      uploadMailAttachments(
+        [{ filename: 'photo.jpg', contentType: 'image/jpeg', data: new Uint8Array([1]) }],
+        { servers: ['https://blossom.example'], signer },
+      ),
+    ).rejects.toThrow(/photo\.jpg.*all servers failed/i)
+  })
+})

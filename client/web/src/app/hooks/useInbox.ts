@@ -9,7 +9,7 @@ import { RelayBootWatchdog } from '@/app/lib/nostr/relayWatchdog'
 import { isCurrentSession, sessionEpoch } from '@/app/store/sessionEpoch'
 import { protocolSigner } from '@/app/lib/nostr/protocol-signer'
 import { inboxFilters } from '@/app/lib/mail/inboxFilter'
-import { DEFAULT_RELAYS, withHardcodedRelay } from '@/app/lib/nostr/constants'
+import { DEFAULT_RELAYS } from '@/app/lib/nostr/constants'
 import type { Event } from 'nostr-tools'
 import type { Email } from '@/app/types/mail'
 
@@ -171,7 +171,7 @@ export function useInbox() {
         if (!alive) return
         setStatus({
           phase: 'live',
-          relays: withHardcodedRelay(DEFAULT_RELAYS),
+          relays: DEFAULT_RELAYS,
           decoding: queue.pending,
         })
       })

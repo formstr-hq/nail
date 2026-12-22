@@ -1,7 +1,7 @@
 import type { ActiveSigner } from '@formstr/signer'
 import { queryLocal, getLocalRelay } from './localRelay'
 import { withSignerTimeout } from './signer'
-import { KIND_DM_RELAYS, DEFAULT_RELAYS, withHardcodedRelay } from './constants'
+import { KIND_DM_RELAYS, DEFAULT_RELAYS } from './constants'
 
 // A kind-10050 lookup goes through the local relay worker (author-scoped, so it
 // routes to the author's outbox ∪ the default read set) and the send path needs
@@ -40,7 +40,7 @@ async function queryDmRelays(pubkey: string): Promise<string[]> {
     { kinds: [KIND_DM_RELAYS], authors: [pubkey], limit: 1 },
   ])
 
-  if (!events.length) return withHardcodedRelay(DEFAULT_RELAYS)
+  if (!events.length) return DEFAULT_RELAYS
 
   // Kind 10050 is replaceable and the worker may hold more than one version;
   // take the newest — a stale list routes mail to relays the recipient no longer
@@ -52,10 +52,7 @@ async function queryDmRelays(pubkey: string): Promise<string[]> {
     .map((t) => t[1])
     .filter(Boolean) as string[]
 
-  // Always union in the hardcoded reliability relay (relay.primal.net) so mail
-  // reaches it even when the recipient's own list names other relays. See
-  // withHardcodedRelay for the e2e-override escape hatch.
-  return withHardcodedRelay(relays.length ? relays : DEFAULT_RELAYS)
+  return relays.length ? relays : DEFAULT_RELAYS
 }
 
 /**
@@ -115,9 +112,10 @@ export async function publishDmRelays(
   relays: string[],
   pubkey: string,
   active: ActiveSigner,
+  options: { includeDefault?: boolean } = {},
 ): Promise<void> {
   const clean = [...new Set(relays.map((r) => r.trim()).filter(Boolean))]
-  if (!clean.length) throw new Error('Add at least one relay')
+  if (!clean.length) throw new Error('Add at least one mail server')
 
   const event = await withSignerTimeout('signEvent', () =>
     active.signEvent({
@@ -128,13 +126,18 @@ export async function publishDmRelays(
     }),
   )
 
-  const targets = [...new Set([...clean, ...DEFAULT_RELAYS])]
+  // Also broadcast to the defaults for discoverability unless the user
+  // explicitly turned the Formstr default off.
+  const targets = [...new Set([
+    ...clean,
+    ...(options.includeDefault === false ? [] : DEFAULT_RELAYS),
+  ])]
   const outcomes = await getLocalRelay().publish(event, { relays: targets })
   const accepted = outcomes.filter((o) => o.status === 'accepted')
 
   if (!accepted.length) {
-    const reason = outcomes.find((o) => o.message)?.message ?? 'no relay accepted the event'
-    throw new Error(`Could not save relays: ${reason}`)
+    const reason = outcomes.find((o) => o.message)?.message ?? 'no server accepted the update'
+    throw new Error(`Could not save mail server: ${reason}`)
   }
 
   clearDmRelayCache(pubkey)

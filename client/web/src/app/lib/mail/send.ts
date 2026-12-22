@@ -14,6 +14,7 @@ import { deliverWraps } from './deliver'
 import { BRIDGE_DOMAIN } from '@/app/lib/nostr/constants'
 import { lookupNip05ForAuth } from '@/app/lib/nostr/nip05'
 import { buildRfc2822 } from './rfc2822'
+import { uploadMailAttachments, type PendingAttachment } from './attachmentUpload'
 import { resolveRecipients, type ResolveContext } from './resolve'
 import type { MailAddress } from '@/app/types/mail'
 import type { PgpSettings } from '@/app/lib/pgp/keyring'
@@ -160,6 +161,10 @@ export interface SendMailParams {
   encrypt?: boolean
   /** Session passphrase for the From alias's key, when it is passphrase-locked. */
   pgpPassphrase?: string
+  /** Files to upload to the user's attachment servers and reference via imeta. */
+  attachments?: PendingAttachment[]
+  /** Effective attachment servers chosen by the user (default + extras). */
+  attachmentServers?: string[]
 }
 
 /**
@@ -227,6 +232,44 @@ export async function buildWraps(
     return true
   })
 
+  // The external bridge cannot read rumor `imeta` tags, so encrypted
+  // attachments still go to Blossom for Mailstr readers, while the SMTP copy
+  // gets real MIME parts. PGP-encrypted external mail with attachments is
+  // refused rather than leaking an unencrypted attachment beside the armor.
+  const attachmentList = params.attachments ?? []
+  if (attachmentList.length && legacy.length && params.encrypt) {
+    return {
+      wraps: [],
+      targets: [],
+      errors: [
+        'Attachments to external email addresses cannot be combined with PGP encryption yet.',
+      ],
+    }
+  }
+
+  let attachmentTags: string[][] = []
+  if (attachmentList.length) {
+    if (!params.attachmentServers?.length) {
+      return {
+        wraps: [],
+        targets: [],
+        errors: ['Choose an attachment server in Settings before sending attachments.'],
+      }
+    }
+    try {
+      attachmentTags = await uploadMailAttachments(attachmentList, {
+        servers: params.attachmentServers,
+        signer,
+      })
+    } catch (e) {
+      return {
+        wraps: [],
+        targets: [],
+        errors: [e instanceof Error ? e.message : String(e)],
+      }
+    }
+  }
+
   // Headers must match the deduped routing: a recipient present in both To and
   // Cc appears once in the wrap, so it must appear once in the document too (To
   // wins). Otherwise the reader sees a duplicate address with no second copy.
@@ -248,7 +291,7 @@ export async function buildWraps(
   // already in To) should not be emitted at all.
   const fullCc = ccHeaders.length ? ccHeaders : undefined
 
-  const rfc2822 = buildRfc2822({
+  const rfcParams = {
     from,
     to: fullTo,
     cc: fullCc,
@@ -257,13 +300,27 @@ export async function buildWraps(
     bodyHtml: params.bodyHtml,
     inReplyTo: params.inReplyTo,
     references: params.references,
-  })
+  }
+  const rfc2822 = buildRfc2822(rfcParams)
+  const bridgeRfc2822 = attachmentList.length
+    ? buildRfc2822({
+        ...rfcParams,
+        attachments: attachmentList.map((a) => ({
+          filename: a.filename,
+          contentType: a.contentType,
+          data: a.data,
+        })),
+      })
+    : rfc2822
 
   // §4 "Content is a byte string": the rumor carries the message as one code
   // unit per octet, so the far side can recover the exact bytes. We compose in
   // UTF-8 and declare that charset, so encode here rather than shipping the
   // JS string, whose non-ASCII characters are multi-byte.
   const content = bytesToMessageString(new TextEncoder().encode(rfc2822))
+  const bridgeContent = attachmentList.length
+    ? bytesToMessageString(new TextEncoder().encode(bridgeRfc2822))
+    : content
 
   const wraps: Event[] = []
   const targets: string[] = []
@@ -279,6 +336,7 @@ export async function buildWraps(
       rfc2822: rfcOverride ?? content,
       deliverTo,
       wrapSecret: ephemeralSk,
+      extraTags: attachmentTags,
     })
     wraps.push(await sealAndWrap(rumor, recipientPubkey, signer, { ephemeralSk }))
     targets.push(recipientPubkey)
@@ -411,7 +469,7 @@ export async function buildWraps(
       if (encryptable.length) await add(ctx.bridgePubkey, encryptable, pgpRfc)
       if (plaintext.length) await add(ctx.bridgePubkey, plaintext)
     } else {
-      await add(ctx.bridgePubkey, legacy)
+      await add(ctx.bridgePubkey, legacy, bridgeContent)
     }
   }
 

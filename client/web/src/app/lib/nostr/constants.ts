@@ -10,6 +10,7 @@ export const KIND_MAIL = 1301
 export const KIND_GIFTWRAP = 1059
 export const KIND_DM_RELAYS = 10050
 export const KIND_NIP65_RELAYS = 10002
+export const KIND_BLOSSOM_SERVERS = 10063
 export const KIND_LABEL = 1985
 export const KIND_SETTINGS = 30078
 
@@ -23,32 +24,32 @@ export const KIND_MAIL_META = 34578
 
 export const LABEL_NAMESPACE = 'mail'
 
-// Overridable so the e2e suite can point the whole app at a single local mock
-// relay (VITE_DEFAULT_RELAYS=ws://localhost:PORT); production uses the built-in
-// public set.
+// The recommended default servers. Formstr's own servers are on by default for
+// everyone; users can turn them off (which is stored in encrypted settings) or
+// add their own servers.
+//
+// VITE_DEFAULT_RELAYS / VITE_DEFAULT_BLOSSOM_SERVERS let the e2e suite point
+// the whole app at local mocks instead of the public network.
 const DEFAULT_RELAYS_RAW: string =
   (import.meta.env.VITE_DEFAULT_RELAYS as string | undefined) ??
-  'wss://relay.formstr.app,wss://nos.lol,wss://relay.primal.net,wss://relay.snort.social'
+  'wss://relay.formstr.app'
 
 export const DEFAULT_RELAYS: string[] = DEFAULT_RELAYS_RAW.split(',')
   .map((r) => r.trim())
   .filter(Boolean)
 
-// A relay we always send to and read from, no matter what the account's own
-// NIP-17 (10050) / NIP-65 (10002) lists say. Per-recipient resolution still
-// runs; this is unioned into the result so mail is also published here and the
-// kind-1059 stream also reads from here.
-//
-// Disabled when VITE_DEFAULT_RELAYS is set — the e2e suite points the whole
-// app at a single local mock relay and must stay isolated from the public
-// network.
-export const HARDCODED_RELAY = 'wss://relay.primal.net'
-const RELAY_OVERRIDE_ACTIVE = Boolean(import.meta.env.VITE_DEFAULT_RELAYS)
+export const FORMSTR_RELAY_URL = DEFAULT_RELAYS[0] ?? 'wss://relay.formstr.app'
 
-export function withHardcodedRelay(relays: string[]): string[] {
-  if (RELAY_OVERRIDE_ACTIVE) return relays
-  return [...new Set([...relays, HARDCODED_RELAY])]
-}
+const DEFAULT_BLOSSOM_RAW: string =
+  (import.meta.env.VITE_DEFAULT_BLOSSOM_SERVERS as string | undefined) ??
+  'https://blossom.formstr.app'
+
+export const DEFAULT_BLOSSOM_SERVERS: string[] = DEFAULT_BLOSSOM_RAW.split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+
+export const FORMSTR_BLOSSOM_URL =
+  DEFAULT_BLOSSOM_SERVERS[0] ?? 'https://blossom.formstr.app'
 
 // NIP-44 / NIP-59 plaintext size limit
 export const BLOSSOM_THRESHOLD_BYTES = 60_000

@@ -4,6 +4,10 @@ import { useSettingsStore } from '@/app/store/settings'
 import { useMailStore } from '@/app/store/mail'
 import { sendMail, isUnregisteredSenderError } from '@/app/lib/mail/send'
 import { protocolSigner } from '@/app/lib/nostr/protocol-signer'
+import { fetchBlossomServerList } from '@/app/lib/nostr/blossom'
+import { DEFAULT_BLOSSOM_SERVERS, FORMSTR_BLOSSOM_URL } from '@/app/lib/nostr/constants'
+import { effectiveServers, splitServerList } from '@/app/lib/servers'
+import type { PendingAttachment } from '@/app/lib/mail/attachmentUpload'
 import {
   signatureBlock,
   parseRecipients,
@@ -29,6 +33,10 @@ import {
   BridgeUnavailableBanner,
 } from '@/app/components/compose/StatusBanners'
 import { ComposerFooter } from '@/app/components/compose/ComposerFooter'
+import {
+  ComposerAttachments,
+  type ComposerAttachment,
+} from '@/app/components/compose/ComposerAttachments'
 
 interface ComposeModalProps {
   onClose: () => void
@@ -91,6 +99,7 @@ export function ComposeModal({
   const [baseline, setBaseline] = useState(body)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   // A local From pick always wins over the derived default. Keeping it here
   // (rather than mirroring it into the sidebar's inbox filter) means composing
@@ -100,6 +109,7 @@ export function ComposeModal({
 
   const toRef = useRef<HTMLInputElement>(null)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
 
   // A reply pins the account address the original message was delivered to;
@@ -187,7 +197,21 @@ export function ComposeModal({
   const isDirty =
     to !== (draft?.to ?? '') ||
     subject !== (draft?.subject ?? '') ||
-    body !== baseline
+    body !== baseline ||
+    attachments.length > 0
+
+  function addFiles(files: FileList | null) {
+    if (!files?.length) return
+    const next: ComposerAttachment[] = Array.from(files).map((file) => ({
+      id: crypto.randomUUID(),
+      file,
+      filename: file.name || 'attachment',
+      contentType: file.type || 'application/octet-stream',
+      size: file.size,
+    }))
+    setAttachments((current) => [...current, ...next])
+    setError('')
+  }
 
   function requestClose() {
     if (isDirty && !sending) setConfirmingDiscard(true)
@@ -256,6 +280,31 @@ export function ComposeModal({
         passphrase = entered
       }
 
+      let pendingAttachments: PendingAttachment[] | undefined
+      let attachmentServers: string[] | undefined
+      if (attachments.length > 0) {
+        pendingAttachments = await Promise.all(
+          attachments.map(async (attachment) => ({
+            filename: attachment.filename,
+            contentType: attachment.contentType,
+            data: new Uint8Array(await attachment.file.arrayBuffer()),
+          })),
+        )
+        const blossomList = await fetchBlossomServerList(account.pubkey).catch(() => ({
+          servers: DEFAULT_BLOSSOM_SERVERS,
+          hasList: false,
+        }))
+        const { extras } = splitServerList(blossomList.servers, FORMSTR_BLOSSOM_URL)
+        attachmentServers = effectiveServers(
+          settings.formstrBlossomEnabled !== false,
+          FORMSTR_BLOSSOM_URL,
+          extras,
+        )
+        if (attachmentServers.length === 0) {
+          throw new Error('Choose an attachment server in Settings before sending attachments.')
+        }
+      }
+
       await sendMail({
         from: { address: fromAddress },
         senderPubkey: account.pubkey,
@@ -264,6 +313,8 @@ export function ComposeModal({
         body,
         inReplyTo: draft?.inReplyTo,
         references: draft?.references,
+        attachments: pendingAttachments,
+        attachmentServers,
         ctx,
         signer: protocolSigner(active),
         // The backend's owned-alias list, so a stale/transient NIP-05 probe
@@ -367,6 +418,23 @@ export function ComposeModal({
           className="min-h-[8rem] flex-1 resize-none bg-transparent px-3.5 py-3 text-[13.5px] leading-relaxed text-foreground placeholder:text-subtle focus:outline-none"
         />
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          aria-label="Choose files to attach"
+          className="hidden"
+          onChange={(e) => {
+            addFiles(e.target.files)
+            e.target.value = ''
+          }}
+        />
+
+        <ComposerAttachments
+          attachments={attachments}
+          onRemove={(id) => setAttachments((current) => current.filter((a) => a.id !== id))}
+        />
+
         {error && (
           <ErrorBanner
             error={error}
@@ -422,6 +490,7 @@ export function ComposeModal({
           sending={sending}
           canSend={canSend}
           onSend={handleSend}
+          onAddAttachments={() => fileInputRef.current?.click()}
         />
       </div>
     </div>
