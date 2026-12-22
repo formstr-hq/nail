@@ -84,6 +84,42 @@ describe('uploadMailAttachments', () => {
     )
   })
 
+  it('reports encrypting, uploading and done progress', async () => {
+    driveMocks.uploadEncryptedFile.mockImplementation(async (_encrypted, ctx) => {
+      ctx.onProgress?.({ operation: 'upload', completedBytes: 2, totalBytes: 3 })
+      return { landed: ['https://blossom.example'], failures: [] }
+    })
+    const progress: unknown[] = []
+    await uploadMailAttachments(
+      [{ filename: 'notes.txt', contentType: 'text/plain', data: new Uint8Array([1, 2, 3]) }],
+      {
+        servers: ['https://blossom.example'],
+        signer,
+        onProgress: (p) => progress.push(p),
+      },
+    )
+    expect(progress).toEqual([
+      { index: 1, total: 1, filename: 'notes.txt', phase: 'encrypting' },
+      {
+        index: 1,
+        total: 1,
+        filename: 'notes.txt',
+        phase: 'uploading',
+        uploadedBytes: 0,
+        totalBytes: 3,
+      },
+      {
+        index: 1,
+        total: 1,
+        filename: 'notes.txt',
+        phase: 'uploading',
+        uploadedBytes: 2,
+        totalBytes: 3,
+      },
+      { index: 1, total: 1, filename: 'notes.txt', phase: 'done' },
+    ])
+  })
+
   it('fails clearly when no attachment server is configured', async () => {
     await expect(
       uploadMailAttachments(

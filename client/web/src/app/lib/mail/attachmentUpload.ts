@@ -7,6 +7,17 @@ export interface PendingAttachment {
   data: Uint8Array
 }
 
+export interface AttachmentUploadProgress {
+  /** 1-based position of this file in the send. */
+  index: number
+  total: number
+  filename: string
+  phase: 'encrypting' | 'uploading' | 'done'
+  /** Uploaded / total ciphertext bytes while uploading. */
+  uploadedBytes?: number
+  totalBytes?: number
+}
+
 export interface UploadedAttachmentMeta {
   url: string
   filename: string
@@ -61,6 +72,7 @@ export async function uploadMailAttachments(
     servers: readonly string[]
     signer: ProtocolSigner
     signal?: AbortSignal
+    onProgress?: (progress: AttachmentUploadProgress) => void
   },
 ): Promise<string[][]> {
   if (attachments.length === 0) return []
@@ -75,11 +87,25 @@ export async function uploadMailAttachments(
   const transport = createFetchBlossomTransport()
   const tags: string[][] = []
 
-  for (const attachment of attachments) {
+  for (const [offset, attachment] of attachments.entries()) {
+    const index = offset + 1
+    const total = attachments.length
     const filename = attachment.filename.trim() || 'attachment'
     const contentType = attachment.contentType.trim() || 'application/octet-stream'
+    options.onProgress?.({ index, total, filename, phase: 'encrypting' })
     try {
       const encrypted = await encryptFile(attachment.data)
+      // Emit an immediate uploading state too: XHR upload progress is not
+      // guaranteed to fire (and never does on tiny local uploads), but the
+      // request is already in flight and the user should see that.
+      options.onProgress?.({
+        index,
+        total,
+        filename,
+        phase: 'uploading',
+        uploadedBytes: 0,
+        totalBytes: encrypted.bytes.byteLength * options.servers.length,
+      })
       const upload = await uploadEncryptedFile(encrypted, {
         signer,
         transport,
@@ -87,6 +113,15 @@ export async function uploadMailAttachments(
         // Store a copy on every selected server so one outage does not lose the
         // file; the metadata points at the first server that accepted it.
         strategy: 'replicate',
+        onProgress: (progress) =>
+          options.onProgress?.({
+            index,
+            total,
+            filename,
+            phase: 'uploading',
+            uploadedBytes: progress.completedBytes,
+            totalBytes: progress.totalBytes,
+          }),
         ...(options.signal ? { signal: options.signal } : {}),
       })
       const primary = upload.landed[0]
@@ -103,6 +138,7 @@ export async function uploadMailAttachments(
           size: encrypted.size,
         }),
       )
+      options.onProgress?.({ index, total, filename, phase: 'done' })
     } catch (error) {
       throw new Error(`Could not upload attachment "${filename}": ${messageFrom(error)}`)
     }

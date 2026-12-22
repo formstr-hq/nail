@@ -1,4 +1,11 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import {
+  test,
+  expect,
+  chromium,
+  webkit,
+  type BrowserContext,
+  type Page,
+} from '@playwright/test'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,12 +20,31 @@ const ALIAS_RECIPIENT = 'bob@mailstr.app'
 const RECORD_MEDIA = process.env.RECORD_MEDIA === '1'
 const MEDIA_DIR = process.env.MEDIA_DIR ?? '/tmp/opencode/pr-media'
 
+interface BlossomState {
+  files: Map<string, Buffer>
+  uploads: Array<{
+    hash: string
+    bytes: Buffer
+    authorization: string | null
+    contentType: string | null
+  }>
+  downloads: Array<{ hash: string; authorization: string | null }>
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /**
  * A hermetic in-test Blossom server. The app's real drive-sdk encrypts,
  * signs BUD-02 upload auth, uploads over XHR/fetch, then the recipient's real
  * reader fetches and decrypts it — only the HTTP server is replaced.
  */
-function mockBlossom(context: BrowserContext, store: Map<string, Buffer>) {
+function mockBlossom(
+  context: BrowserContext,
+  state: BlossomState,
+  delays: { uploadMs?: number; downloadMs?: number } = {},
+) {
   return context.route(`${BLOSSOM_ORIGIN}/**`, async (route) => {
     const request = route.request()
     const method = request.method()
@@ -44,7 +70,14 @@ function mockBlossom(context: BrowserContext, store: Map<string, Buffer>) {
     if (url.pathname === '/upload' && method === 'PUT') {
       const bytes = request.postDataBuffer() ?? Buffer.alloc(0)
       const sha256 = createHash('sha256').update(bytes).digest('hex')
-      store.set(sha256, bytes)
+      state.files.set(sha256, bytes)
+      state.uploads.push({
+        hash: sha256,
+        bytes,
+        authorization: request.headers()['authorization'] ?? null,
+        contentType: request.headers()['content-type'] ?? null,
+      })
+      if (delays.uploadMs) await sleep(delays.uploadMs)
       await route.fulfill({
         status: 200,
         headers: { ...cors, 'content-type': 'application/json' },
@@ -61,11 +94,16 @@ function mockBlossom(context: BrowserContext, store: Map<string, Buffer>) {
 
     if (method === 'GET' && url.pathname !== '/upload') {
       const hash = url.pathname.replace(/^\/+/, '').split('.')[0]
-      const bytes = store.get(hash)
+      state.downloads.push({
+        hash,
+        authorization: request.headers()['authorization'] ?? null,
+      })
+      const bytes = state.files.get(hash)
       if (!bytes) {
         await route.fulfill({ status: 404, headers: cors })
         return
       }
+      if (delays.downloadMs) await sleep(delays.downloadMs)
       await route.fulfill({
         status: 200,
         headers: { ...cors, 'content-type': 'application/octet-stream' },
@@ -166,20 +204,21 @@ test.describe('server choices and attachments', () => {
     await shot(page, '04-attachment-server-custom')
   })
 
-  test('sender attaches a file and recipient downloads the decrypted original', async ({
-    browser,
-  }) => {
-    const blossomStore = new Map<string, Buffer>()
+  test('sender attaches a file and a separate recipient client downloads the decrypted original', async () => {
+    const blossom: BlossomState = { files: new Map(), uploads: [], downloads: [] }
     const videoDir = path.join(MEDIA_DIR, 'videos')
     if (RECORD_MEDIA) fs.mkdirSync(videoDir, { recursive: true })
 
+    // Two independent browser processes: sender = Chromium, recipient = WebKit.
+    const senderBrowser = await chromium.launch()
+    const recipientBrowser = await webkit.launch()
     const contextOptions = (video: boolean) => ({
       viewport: { width: 1280, height: 800 },
       acceptDownloads: true,
       ...(video ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 800 } } } : {}),
     })
-    const senderContext = await browser.newContext(contextOptions(RECORD_MEDIA))
-    const recipientContext = await browser.newContext(contextOptions(RECORD_MEDIA))
+    const senderContext = await senderBrowser.newContext(contextOptions(RECORD_MEDIA))
+    const recipientContext = await recipientBrowser.newContext(contextOptions(RECORD_MEDIA))
 
     const senderPage = await senderContext.newPage()
     const recipientPage = await recipientContext.newPage()
@@ -191,8 +230,9 @@ test.describe('server choices and attachments', () => {
       if (name === 'bob' && pubkeys.recipient) return pubkeys.recipient
       return undefined
     }
-    await mockBlossom(senderContext, blossomStore)
-    await mockBlossom(recipientContext, blossomStore)
+    const mockDelays = RECORD_MEDIA ? { uploadMs: 2800, downloadMs: 1800 } : {}
+    await mockBlossom(senderContext, blossom, mockDelays)
+    await mockBlossom(recipientContext, blossom, mockDelays)
     await stubNip05AndOwned(senderContext, ALIAS_SENDER, lookup)
     await stubNip05AndOwned(recipientContext, ALIAS_RECIPIENT, lookup)
 
@@ -237,11 +277,25 @@ test.describe('server choices and attachments', () => {
       await shot(senderPage, '05-composer-with-attachment')
 
       await senderPage.getByRole('button', { name: /^send$/i }).click()
-      await expect.poll(() => blossomStore.size, { timeout: 20_000 }).toBeGreaterThan(0)
+      if (RECORD_MEDIA) {
+        await expect(senderPage.getByRole('status')).toContainText(
+          /uploading quarterly-report\.txt/i,
+          { timeout: 5000 },
+        )
+        await pause(senderPage, 900)
+        await shot(senderPage, '08-uploading-attachment')
+      }
+      await expect.poll(() => blossom.uploads.length, { timeout: 20_000 }).toBeGreaterThan(0)
       await expect(senderPage.getByText('Quarterly report').first()).toBeVisible()
       await pause(senderPage, 1400)
 
-      // Recipient sees the message arrive live, opens it, and downloads the file.
+      // Prove the upload was a signed BUD-02 upload of ciphertext, not plaintext.
+      expect(blossom.uploads[0].authorization).toMatch(/^Nostr /)
+      expect(blossom.uploads[0].contentType).toBe('application/octet-stream')
+      expect(blossom.uploads[0].bytes.equals(original)).toBe(false)
+
+      // Recipient sees the message arrive live in a separate browser, opens it,
+      // and downloads the decrypted file.
       await pause(recipientPage, 1800)
       await recipientPage.getByText('Quarterly report').first().click()
       await expect(recipientPage.getByRole('heading', { name: 'Quarterly report' })).toBeVisible()
@@ -251,12 +305,20 @@ test.describe('server choices and attachments', () => {
 
       const downloadPromise = recipientPage.waitForEvent('download')
       await recipientPage.getByRole('button', { name: /^download$/i }).click()
+      if (RECORD_MEDIA) {
+        await expect(
+          recipientPage.getByRole('button', { name: /downloading/i }),
+        ).toBeVisible({ timeout: 5000 })
+        await pause(recipientPage, 700)
+        await shot(recipientPage, '09-recipient-downloading')
+      }
       const download = await downloadPromise
       expect(download.suggestedFilename()).toBe('quarterly-report.txt')
       const downloadedPath = await download.path()
       expect(downloadedPath).toBeTruthy()
       const downloaded = fs.readFileSync(downloadedPath!)
       expect(downloaded.equals(original)).toBe(true)
+      expect(blossom.downloads.length).toBeGreaterThan(0)
       await pause(recipientPage, 2200)
       await shot(recipientPage, '07-recipient-after-download')
     } finally {
@@ -266,6 +328,8 @@ test.describe('server choices and attachments', () => {
         await senderPage.video()?.saveAs(path.join(MEDIA_DIR, 'sender.webm'))
         await recipientPage.video()?.saveAs(path.join(MEDIA_DIR, 'recipient.webm'))
       }
+      await senderBrowser.close()
+      await recipientBrowser.close()
     }
   })
 })

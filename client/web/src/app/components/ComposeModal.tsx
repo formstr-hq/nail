@@ -7,7 +7,10 @@ import { protocolSigner } from '@/app/lib/nostr/protocol-signer'
 import { fetchBlossomServerList } from '@/app/lib/nostr/blossom'
 import { DEFAULT_BLOSSOM_SERVERS, FORMSTR_BLOSSOM_URL } from '@/app/lib/nostr/constants'
 import { effectiveServers, splitServerList } from '@/app/lib/servers'
-import type { PendingAttachment } from '@/app/lib/mail/attachmentUpload'
+import type {
+  AttachmentUploadProgress,
+  PendingAttachment,
+} from '@/app/lib/mail/attachmentUpload'
 import {
   signatureBlock,
   parseRecipients,
@@ -37,6 +40,7 @@ import {
   ComposerAttachments,
   type ComposerAttachment,
 } from '@/app/components/compose/ComposerAttachments'
+import { PaperclipIcon } from '@/app/components/ui/icons'
 
 interface ComposeModalProps {
   onClose: () => void
@@ -98,6 +102,9 @@ export function ComposeModal({
   const initialBodyRef = useRef(body)
   const [baseline, setBaseline] = useState(body)
   const [sending, setSending] = useState(false)
+  const [attachmentProgress, setAttachmentProgress] = useState<AttachmentUploadProgress | null>(
+    null,
+  )
   const [error, setError] = useState('')
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
@@ -303,6 +310,12 @@ export function ComposeModal({
         if (attachmentServers.length === 0) {
           throw new Error('Choose an attachment server in Settings before sending attachments.')
         }
+        setAttachmentProgress({
+          index: 1,
+          total: attachments.length,
+          filename: attachments[0].filename,
+          phase: 'encrypting',
+        })
       }
 
       await sendMail({
@@ -315,6 +328,7 @@ export function ComposeModal({
         references: draft?.references,
         attachments: pendingAttachments,
         attachmentServers,
+        onAttachmentProgress: setAttachmentProgress,
         ctx,
         signer: protocolSigner(active),
         // The backend's owned-alias list, so a stale/transient NIP-05 probe
@@ -337,6 +351,7 @@ export function ComposeModal({
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setSending(false)
+      setAttachmentProgress(null)
     }
   }
 
@@ -434,6 +449,51 @@ export function ComposeModal({
           attachments={attachments}
           onRemove={(id) => setAttachments((current) => current.filter((a) => a.id !== id))}
         />
+
+        {sending && attachmentProgress && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-3.5 mb-2 flex flex-col gap-1.5 rounded-md border border-border bg-muted px-3 py-2"
+          >
+            <div className="flex items-center gap-2 text-[11.5px] text-foreground">
+              <PaperclipIcon className="h-3.5 w-3.5 flex-none text-subtle" />
+              <span className="min-w-0 flex-1 truncate">
+                {attachmentProgress.phase === 'encrypting' &&
+                  `Encrypting ${attachmentProgress.filename}…`}
+                {attachmentProgress.phase === 'uploading' &&
+                  `Uploading ${attachmentProgress.filename} to your attachment server…`}
+                {attachmentProgress.phase === 'done' &&
+                  `Uploaded ${attachmentProgress.filename}`}
+              </span>
+              <span className="flex-none font-mono text-[10px] text-subtle">
+                {attachmentProgress.index} / {attachmentProgress.total}
+              </span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-background">
+              <div
+                className="h-full rounded-full bg-primary transition-[width] duration-150"
+                style={{
+                  width: `${
+                    attachmentProgress.phase === 'done'
+                      ? 100
+                      : attachmentProgress.phase === 'uploading' &&
+                          attachmentProgress.totalBytes
+                        ? Math.min(
+                            99,
+                            Math.round(
+                              ((attachmentProgress.uploadedBytes ?? 0) /
+                                attachmentProgress.totalBytes) *
+                                100,
+                            ),
+                          )
+                        : 8
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {error && (
           <ErrorBanner

@@ -14,7 +14,11 @@ import { deliverWraps } from './deliver'
 import { BRIDGE_DOMAIN } from '@/app/lib/nostr/constants'
 import { lookupNip05ForAuth } from '@/app/lib/nostr/nip05'
 import { buildRfc2822 } from './rfc2822'
-import { uploadMailAttachments, type PendingAttachment } from './attachmentUpload'
+import {
+  uploadMailAttachments,
+  type AttachmentUploadProgress,
+  type PendingAttachment,
+} from './attachmentUpload'
 import { resolveRecipients, type ResolveContext } from './resolve'
 import type { MailAddress } from '@/app/types/mail'
 import type { PgpSettings } from '@/app/lib/pgp/keyring'
@@ -165,6 +169,8 @@ export interface SendMailParams {
   attachments?: PendingAttachment[]
   /** Effective attachment servers chosen by the user (default + extras). */
   attachmentServers?: string[]
+  /** Live attachment encryption/upload progress for the composer UI. */
+  onAttachmentProgress?: (progress: AttachmentUploadProgress) => void
 }
 
 /**
@@ -260,6 +266,7 @@ export async function buildWraps(
       attachmentTags = await uploadMailAttachments(attachmentList, {
         servers: params.attachmentServers,
         signer,
+        onProgress: params.onAttachmentProgress,
       })
     } catch (e) {
       return {
