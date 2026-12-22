@@ -204,6 +204,58 @@ test.describe('server choices and attachments', () => {
     await shot(page, '04-attachment-server-custom')
   })
 
+  test('deselecting the default mail server warns and blocks saving until replaced', async () => {
+    const videoDir = path.join(MEDIA_DIR, 'videos')
+    if (RECORD_MEDIA) fs.mkdirSync(videoDir, { recursive: true })
+    const browser = await chromium.launch()
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      acceptDownloads: true,
+      ...(RECORD_MEDIA ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 800 } } } : {}),
+    })
+    const page = await context.newPage()
+    await page.route('**/get-nip05*', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }),
+    )
+
+    try {
+      await page.goto('/mails')
+      await createAccount(page)
+      await completeOnboarding(page)
+
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: 'Settings' })
+      await dialog.getByRole('button', { name: 'Mail server' }).click()
+      await expect(dialog.getByText(/which server should store your mails/i)).toBeVisible()
+      const toggle = dialog.getByRole('checkbox', { name: /default mail server/i })
+      await expect(toggle).toBeChecked()
+      const save = dialog.getByRole('button', { name: /save changes/i })
+
+      await pause(page, 1000)
+      await toggle.uncheck()
+      await expect(dialog.getByRole('alert')).toContainText(/reliability warning/i)
+      await expect(dialog.getByRole('alert')).toContainText(/messages could become unavailable/i)
+      await expect(save).toBeDisabled()
+      await pause(page, 1600)
+      await shot(page, '10-mail-server-warning')
+
+      const input = dialog.getByLabel(/add another mail server/i)
+      await input.fill('wss://relay.example')
+      await input.press('Enter')
+      await expect(dialog.getByText('wss://relay.example')).toBeVisible()
+      await expect(save).toBeEnabled()
+      await pause(page, 1600)
+      await shot(page, '11-mail-server-replacement')
+      await pause(page, 1000)
+    } finally {
+      await context.close()
+      if (RECORD_MEDIA) {
+        await page.video()?.saveAs(path.join(MEDIA_DIR, 'relay-warning.webm'))
+      }
+      await browser.close()
+    }
+  })
+
   test('sender attaches a file and a separate recipient client downloads the decrypted original', async () => {
     const blossom: BlossomState = { files: new Map(), uploads: [], downloads: [] }
     const videoDir = path.join(MEDIA_DIR, 'videos')
