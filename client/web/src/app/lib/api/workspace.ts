@@ -33,6 +33,31 @@ export interface DomainDnsRecords {
 
 export type DomainStatus = 'pending' | 'active' | 'suspended'
 
+export interface DomainTerm {
+  started_at: string | null
+  expires_at: string | null
+  active: boolean
+}
+
+export interface MemberSeatView {
+  total: number
+  used: number
+  available: number
+}
+
+export interface AddressCreditView {
+  used: number
+  capacity: number
+  included: number
+  bought: number
+}
+
+export interface AddressHolder {
+  id: number
+  pubkey: string
+  is_public: boolean
+}
+
 export interface WorkspaceDomain {
   id: number
   domain: string
@@ -41,12 +66,17 @@ export interface WorkspaceDomain {
   dns_token?: string | null
   verified_at?: string | null
   /**
-   * Legacy per-domain mirror. Kept for older clients; new UI should read
-   * `seat_pool` because seats are shared across all domains the npub owns.
+   * Legacy per-domain mirror. New UI reads `member_seats` and `addresses`.
    */
   seats_total?: number
   seats_used?: number
-  /** The owner npub's shared seat pool, with this domain's own usage. */
+  /** The domain's paid term. Addresses stop resolving when it is not active. */
+  term?: DomainTerm
+  /** Member seats on this domain. */
+  member_seats?: MemberSeatView
+  /** Address credits on this domain. Shared addresses use one credit. */
+  addresses?: AddressCreditView
+  /** Legacy alias for `member_seats`, kept for older clients. */
   seat_pool?: SeatView
   created_at?: string
   dns?: DomainDnsRecords
@@ -61,6 +91,10 @@ export interface WorkspaceMemberAddress {
   address: string | null
   /** Local part only, when an address is held. */
   local_part: string | null
+  /** True for the NIP-05 identity of the address. */
+  is_public?: boolean
+  /** Every npub that holds this address. */
+  holders?: AddressHolder[]
 }
 
 export interface WorkspaceMember {
@@ -80,19 +114,36 @@ export interface WorkspaceMember {
 }
 
 export interface SeatView {
-  /** Seats bought by the owner's npub. */
+  /** Member seats paid for on this domain. */
   total: number
-  /** Seats used across every domain that npub owns. */
+  /** Active members on this domain. */
   used: number
-  /** Seats any of that npub's domains may still use. */
+  /** Seats still free on this domain. */
   available: number
-  /** Active addresses in this particular domain (not the whole pool). */
+  /** Active addresses on this domain (the old `domain_used` field). */
   domain_used?: number
+  /** Present on the members response. */
+  member_seats?: MemberSeatView
+  /** Present on the members response. */
+  addresses?: AddressCreditView
+  /** Present on the members response. */
+  term?: DomainTerm
 }
 
-/** Workspace-level seat summary, with usage broken down by domain. */
+/** One domain in the workspace seat summary. */
+export interface WorkspaceSeatDomain {
+  domain: string
+  used: number
+  total: number
+  available: number
+  member_seats: MemberSeatView
+  addresses: AddressCreditView
+  term: DomainTerm
+}
+
+/** Domain-scoped seat and credit summary across the owner's domains. */
 export interface WorkspaceSeats extends SeatView {
-  domains: Array<{ domain: string; used: number }>
+  domains: WorkspaceSeatDomain[]
 }
 
 /** Verification outcome, mirroring the backend's discriminated result. */
@@ -312,6 +363,46 @@ export function revokeMemberAddress(
   return authed(
     active,
     `/api/domains/${encodeURIComponent(domain)}/addresses/${nip05Id}`,
+    { method: 'DELETE' },
+  )
+}
+
+/** Create an address with one or more holders. Uses one address credit. */
+export function createAddress(
+  active: ActiveSigner,
+  domain: string,
+  params: { name: string; pubkeys: string[] },
+): Promise<{ address: string; holders: AddressHolder[]; seats: SeatView }> {
+  return authed(active, `/api/domains/${encodeURIComponent(domain)}/addresses`, {
+    method: 'POST',
+    body: params,
+  })
+}
+
+/** Attach an existing member to an existing address. No credit is used. */
+export function addAddressHolder(
+  active: ActiveSigner,
+  domain: string,
+  nip05Id: number,
+  pubkey: string,
+): Promise<{ address: string; holders: AddressHolder[] }> {
+  return authed(
+    active,
+    `/api/domains/${encodeURIComponent(domain)}/addresses/${nip05Id}/holders`,
+    { method: 'POST', body: { pubkey } },
+  )
+}
+
+/** Remove one holder; the address survives while another holder remains. */
+export function removeAddressHolder(
+  active: ActiveSigner,
+  domain: string,
+  nip05Id: number,
+  pubkey: string,
+): Promise<{ address: string; revoked: boolean; holders: AddressHolder[]; seats: SeatView }> {
+  return authed(
+    active,
+    `/api/domains/${encodeURIComponent(domain)}/addresses/${nip05Id}/holders/${encodeURIComponent(pubkey)}`,
     { method: 'DELETE' },
   )
 }

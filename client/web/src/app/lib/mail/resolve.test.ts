@@ -8,7 +8,21 @@ const BRIDGE = 'c'.repeat(64)
 const CTX = { localDomains: ['mailstr.app'], ownDomain: 'mailstr.app', bridgePubkey: BRIDGE }
 
 function mockNames(names: Record<string, string>) {
-  vi.stubGlobal('fetch', vi.fn(() => new Response(JSON.stringify({ names }))))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/nip-05/resolve')) {
+        const address = new URL(url, 'http://localhost').searchParams.get('address') ?? ''
+        const local = address.split('@')[0].toLowerCase()
+        const pubkey = names[local]
+        return new Response(JSON.stringify(pubkey ? { pubkey, pubkeys: [pubkey] } : {}), {
+          status: pubkey ? 200 : 404,
+        })
+      }
+      return new Response(JSON.stringify({ names }))
+    }),
+  )
 }
 
 beforeEach(() => clearProbeCache())
@@ -20,6 +34,25 @@ describe('resolveRecipients', () => {
     const out = await resolveRecipients(['alice@mailstr.app'], CTX)
     expect(out.nostr).toEqual([{ pubkey: ALICE, headerAddress: 'alice@mailstr.app' }])
     expect(out.legacy).toEqual([])
+  })
+
+  it('resolves every holder of a shared local address', async () => {
+    const OTHER = 'e'.repeat(64)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/nip-05/resolve')) {
+          return new Response(JSON.stringify({ pubkey: ALICE, pubkeys: [ALICE, OTHER] }))
+        }
+        return new Response(JSON.stringify({ names: {} }))
+      }),
+    )
+    const out = await resolveRecipients(['team@mailstr.app'], CTX)
+    expect(out.nostr).toEqual([
+      { pubkey: ALICE, headerAddress: 'team@mailstr.app' },
+      { pubkey: OTHER, headerAddress: 'team@mailstr.app' },
+    ])
   })
 
   it('routes an unknown external domain to the bridge', async () => {

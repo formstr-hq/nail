@@ -46,13 +46,16 @@ backend forwards to them.** Spec and decisions:
 | `GET /api/domains/:domain/dns` | NIP-98, owner |
 | `GET /api/domains/:domain/members` | NIP-98, owner/admin |
 | `POST /api/domains/:domain/members`, `DELETE …/members/:pubkey`, `DELETE …/addresses/:nip05Id` | NIP-98, owner/admin |
+| `POST /api/domains/:domain/addresses`, `POST …/addresses/:nip05Id/holders`, `DELETE …/holders/:pubkey` | NIP-98, owner/admin |
 | `POST /api/domains`, `DELETE /api/domains/:domain`, `POST …/rotate-token` | NIP-98 (owner for the last two) |
 | `POST /api/domains/:domain/verify` | NIP-98, owner |
 | `POST /api/mails/send-wrap` | NIP-98 |
 | `GET /api/domains/admin/all`, `PUT /api/domains/admin/:domain/status`, `DELETE /api/domains/admin/:domain`, `PUT /api/nip-05` | NIP-98, operator |
 | `GET /api/mails/discovery` | public |
-| `POST /internal/names/reserve`, `POST /internal/names/release`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats`, `GET /internal/addresses` | bearer `INTERNAL_KEY` (the backend only) |
-| `PUT /api/wkd` | NIP-98, holder of the address |
+| `POST /internal/names/reserve`, `POST /internal/names/release`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats` | bearer `INTERNAL_KEY` (the backend only) |
+| `POST /internal/domains/:domain/term`, `POST /internal/members/reserve`, `POST /internal/members`, `POST /internal/members/release`, `POST /internal/address-packs` | bearer `INTERNAL_KEY` |
+| `GET /internal/addresses`, `GET /internal/domains/:domain`, `GET /internal/domains/:domain/quote` | bearer `INTERNAL_KEY` |
+| `PUT /api/wkd` | NIP-98, the address's public holder |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
 
 - **NIP-98** checks match the backend's exactly. A `u` tag may also name a
@@ -64,11 +67,15 @@ backend forwards to them.** Spec and decisions:
   authenticated request a 401.
 - **Ids** are the backend's for imported rows, in responses and paths; rows
   created here start at 10,000,000, so the two never collide.
-- **Seats** follow the backend: one pool per owner npub, a per-domain counter,
-  a conditional update so two assignments cannot take the last seat.
-- **Storage grants** (500 MiB per seat) move between owner and member in the
-  storage-plans service, best-effort as in the backend, signed with this
-  service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). That key's
+- **Member seats and address credits** are domain-scoped. A member seat is one
+  active npub on the domain; each seat includes 500 MiB and two address
+  credits. Address packs add permanent credits to the domain. The domain term
+  is one year; addresses only resolve while it is active.
+- **Storage grants** (500 MiB per member seat) move between owner and member in
+  the storage-plans service, best-effort as in the backend, signed with this
+  service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). New grants
+  carry the domain in their reference (`workspace:{domain}-member-grant:`), so
+  removing a seat on one domain returns only that domain's grant. That key's
   npub **must be registered in the storage orchestrator's `service_account`
   table** (Deploying, step 6). Unset: the move is skipped and logged.
 - **Domain verification** (`verify`): checks `_mailstr-verify.<domain>` TXT
@@ -91,9 +98,12 @@ backend forwards to them.** Spec and decisions:
   order can no longer be paid (an expired Lightning invoice past its grace, an
   expired or failed card checkout, an abandoned store hold);
   `fulfil/name` creates the bought name — or confirms it to the same buyer —
-  and answers 409 if someone else holds or has reserved it; `fulfil/seats`
-  credits an owner's pool once per order (seeding it first, mirroring on the
-  domain while the buyer still owns it), as the backend does.
+  and answers 409 if someone else holds or has reserved it. `fulfil/seats`
+  is the legacy seat-pack route: it adds member seats to the named domain.
+  New payments use `domains/:domain/term` (first payment or extension),
+  `members/reserve` + `members` (a paid pro-rata member seat), and
+  `address-packs` (a domain's address credits). Every route is idempotent by
+  its order reference.
 - **Sending** (`send-wrap`): a client's sealed gift wrap, validated like the
   backend does and handed to the bridge's `/v1/relay` with its bearer key
   (`BRIDGE_SEND_URL`, `BRIDGE_SEND_API_KEY`). The bridge's 400 is passed on;
@@ -105,18 +115,20 @@ backend forwards to them.** Spec and decisions:
 - `MAIL_HOST`: the mailcow host workspace MX records point at (the backend's
   `MAIL_HOST`).
 
-Not here yet: domain verification/onboarding (DKIM keys, bridge identity),
-payment fulfilment, admin endpoints, and `send-wrap` / mail discovery.
+Not here yet: PGP key sharing for workspace addresses (a later step).
 
 ## Data model
 
-- `domains`: workspace domains and their status.
+- `domains`: workspace domains, status, the one-year term, `member_seats_total`
+  and `address_pack_credits`.
 - `addresses`: a name (`local_part@domain`), live or revoked. One live address per name.
-- `address_holders`: the npub an address routes to. Exactly one live holder
-  per address today, enforced by the database. Holders live in their own
-  table so group aliases can add holders later without rewriting addresses.
-- `workspace_members`, member links on `address_holders`, `seat_pools`: the
-  workspace side of the account API (migration 003).
+- `address_holders`: an address's holders. An address may have several active
+  holders; one of them is `is_public` and answers NIP-05 and WKD. The database
+  enforces one live row per (address, npub) and one public holder per address.
+- `workspace_members`: one row per (domain, npub). A member seat is one active
+  row on a domain; `order_ref`/`reserved_until` hold a pro-rata reservation.
+- `domain_term_credits`, `member_seat_credits`, `address_pack_credits`: the
+  payment handoff's idempotency records.
 - `import_runs`: every import, with its report; the directory serves only
   after one has succeeded. `legacy_id` / `legacy_nip05_id` link rows to the
   backend rows they came from.

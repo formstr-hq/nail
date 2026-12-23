@@ -88,8 +88,8 @@ export function SeatsPanel({
   return (
     <>
       <Field
-        label="Seats"
-        hint="One seat per address. Your seats are shared across every domain you own, so freeing an address here makes its seat available on any of your other domains."
+        label="Member seats"
+        hint="One seat per person on this domain. Each seat includes 500 MB of storage and two address credits."
       >
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-[13px]">
           <span>{seatPool.used} used</span>
@@ -100,30 +100,41 @@ export function SeatsPanel({
             {seatPool.available} available
           </span>
         </div>
-        <p className="mt-1 text-[11px] text-subtle">
-          This domain uses {seatPool.domain_used ?? domain.seats_used ?? 0} of your
-          shared seats. Deleting a domain does not delete its purchased seats.
-        </p>
+        {seatPool.addresses && (
+          <p className="mt-1 text-[11px] text-subtle">
+            Addresses: {seatPool.addresses.used} used of {seatPool.addresses.capacity} (
+            {seatPool.addresses.included} included with seats, {seatPool.addresses.bought} from packs).
+          </p>
+        )}
+        {seatPool.term && (
+          <p className="mt-1 text-[11px] text-subtle">
+            Term {seatPool.term.active ? 'active' : 'expired'}
+            {seatPool.term.expires_at
+              ? ` · ends ${new Date(seatPool.term.expires_at).toLocaleDateString()}`
+              : ''}
+            . Address packs do not expire.
+          </p>
+        )}
       </Field>
 
       {disabled ? (
         <Field
-          label="Buy seats"
+          label="Buy member seats"
           hint="Seat purchases are temporarily paused."
         >
           <p className="text-[11.5px] leading-relaxed text-subtle">
             Your existing seats keep working, and you can still assign
-            addresses while your pool has seats available.
+            addresses while this domain has member seats and address credits.
           </p>
         </Field>
       ) : StoreSeatPacks ? (
-        <Field label="Buy seats" hint="One-time purchase. Seats are added to your shared pool for all your domains and are valid for 1 year.">
+        <Field label="Buy member seats" hint="One-time purchase. Seats are added to this domain and last for its one-year term.">
           <Suspense fallback={null}>
             <StoreSeatPacks onPick={(packSeats) => setPaying({ product: 'workspace', domain: domain.domain, packSeats })} />
           </Suspense>
         </Field>
       ) : (
-        <Field label="Buy seats" hint="Pay with Bitcoin or your local currency. Seats go into your shared pool and are valid for 1 year.">
+        <Field label="Buy member seats" hint="Pay with Bitcoin or your local currency. Seats are added to this domain and last for its one-year term.">
           <div className="flex flex-wrap items-end gap-3">
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-subtle">Seats to buy</span>

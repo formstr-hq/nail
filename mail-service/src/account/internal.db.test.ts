@@ -21,6 +21,7 @@ const suite = url ? describe : describe.skip;
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
+const C = "c".repeat(64);
 const OWNER = "0".repeat(64);
 const KEY = "internal-test-key";
 
@@ -78,6 +79,20 @@ suite("payment handoff (real Postgres)", () => {
       planImport({
         domains: [{ id: 5, domain: "acme.test", owner_pubkey: OWNER, status: "active", dns_token: null, verified_at: null, created_at: null, seats_total: 2, seats_used: 1 }],
         nip05: [{ id: 50, pubkey: A, nip05: "taken", domain: "mailstr.app" }],
+        members: [
+          {
+            id: 70,
+            domain_id: 5,
+            pubkey: OWNER,
+            role: "owner",
+            status: "active",
+            nip05_id: null,
+            invited_by: null,
+            claimed_at: null,
+            revoked_at: null,
+            created_at: null,
+          },
+        ],
         links: [],
       }),
     );
@@ -217,35 +232,139 @@ suite("payment handoff (real Postgres)", () => {
     });
   });
 
-  describe("crediting seats", () => {
-    const pool = () => db("seat_pools").where({ owner_pubkey: OWNER }).first("seats_total", "seats_used");
+  describe("crediting member seats", () => {
+    const domain = () =>
+      db("domains").where({ legacy_id: 5 }).first("member_seats_total", "seats_total", "seats_used", "address_pack_credits");
 
-    it("seeds the pool from the domain counters, then adds, and mirrors on the owned domain", async () => {
-      await db("seat_pools").where({ owner_pubkey: OWNER }).del();
+    it("adds member seats to the named domain", async () => {
       expect(await post("/internal/fulfil/seats", { order_ref: "ws:1", owner_pubkey: OWNER, seats: 3, domain_id: 5 })).toEqual({
         status: 200,
-        body: { credited: true, already: false },
+        body: { credited: true, already: false, domain: "acme.test" },
       });
-      expect(await pool()).toEqual({ seats_total: 5, seats_used: 1 });
-      expect(await db("domains").where({ legacy_id: 5 }).first("seats_total")).toEqual({ seats_total: 5 });
+      expect(await domain()).toMatchObject({ member_seats_total: 5, seats_total: 5, seats_used: 1 });
     });
 
     it("credits an order once, however often it is delivered", async () => {
       await post("/internal/fulfil/seats", { order_ref: "ws:2", owner_pubkey: OWNER, seats: 3 });
-      const before = await pool();
-      expect((await post("/internal/fulfil/seats", { order_ref: "ws:2", owner_pubkey: OWNER, seats: 3 })).body).toEqual({ credited: true, already: true });
-      expect(await pool()).toEqual(before);
+      const before = await domain();
+      expect((await post("/internal/fulfil/seats", { order_ref: "ws:2", owner_pubkey: OWNER, seats: 3 })).body).toEqual({
+        credited: true,
+        already: true,
+        domain: "acme.test",
+      });
+      expect(await domain()).toEqual(before);
     });
 
-    it("does not mirror on a domain the buyer no longer owns", async () => {
-      await post("/internal/fulfil/seats", { order_ref: "ws:3", owner_pubkey: B, seats: 4, domain_id: 5 });
-      expect(await db("seat_pools").where({ owner_pubkey: B }).first("seats_total")).toEqual({ seats_total: 4 });
-      expect(await db("domains").where({ legacy_id: 5 }).first("seats_total")).toEqual({ seats_total: 2 });
+    it("refuses member seats for a domain the buyer does not own", async () => {
+      expect(await post("/internal/fulfil/seats", { order_ref: "ws:3", owner_pubkey: B, seats: 4, domain_id: 5 })).toEqual({
+        status: 409,
+        body: { error: "Domain is not owned by this pubkey" },
+      });
+      expect(await domain()).toMatchObject({ member_seats_total: 2 });
     });
 
     it("rejects bad input", async () => {
       expect((await post("/internal/fulfil/seats", { order_ref: "ws:4", owner_pubkey: OWNER, seats: 0 })).status).toBe(400);
       expect((await post("/internal/fulfil/seats", { order_ref: "ws:5", owner_pubkey: "x", seats: 1 })).status).toBe(400);
+    });
+  });
+
+  describe("domain term", () => {
+    const term = (start: Date, end: Date) => ({
+      period_start: start.toISOString(),
+      period_end: end.toISOString(),
+    });
+
+    it("starts the term with the first payment, then extends without shortening it", async () => {
+      await db("domains").where({ domain: "acme.test" }).update({
+        term_started_at: null,
+        term_expires_at: null,
+        member_seats_total: 0,
+      });
+      const start = new Date();
+      const end = new Date(Date.now() + 365 * 86_400_000);
+      expect(await post("/internal/domains/acme.test/term", { order_ref: "term:1", ...term(start, end) })).toMatchObject({
+        status: 200,
+        body: { updated: true, already: false, domain: "acme.test" },
+      });
+      expect(await db("domains").where({ domain: "acme.test" }).first("member_seats_total", "term_started_at", "term_expires_at")).toMatchObject({
+        member_seats_total: 1,
+      });
+      expect((await post("/internal/domains/acme.test/term", { order_ref: "term:1", ...term(start, end) })).body).toMatchObject({
+        updated: false,
+        already: true,
+      });
+
+      // An extension keeps the original start, moves the end forward, and
+      // resets prepaid seats to the active member count.
+      await db("domains").where({ domain: "acme.test" }).update({ member_seats_total: 5 });
+      const later = new Date(end.getTime() + 365 * 86_400_000);
+      expect((await post("/internal/domains/acme.test/term", { order_ref: "term:2", kind: "extension", ...term(end, later) })).status).toBe(200);
+      expect(await db("domains").where({ domain: "acme.test" }).first("member_seats_total", "term_started_at", "term_expires_at")).toMatchObject({
+        member_seats_total: 1,
+      });
+    });
+
+    it("answers a quote with the remaining term and counts", async () => {
+      const res = await fetch(`${base}/internal/domains/acme.test/quote`, { headers: { authorization: `Bearer ${KEY}` } });
+      const body = await res.json();
+      expect(body.domain).toBe("acme.test");
+      expect(body.member_seats).toEqual({ total: 2, used: 1, available: 1 });
+      expect(body.addresses).toEqual({ used: 0, capacity: 2, included: 2, bought: 0 });
+      expect(body.remaining_days).toBeGreaterThan(0);
+    });
+  });
+
+  describe("member seats", () => {
+    const period = () => {
+      const start = new Date();
+      const end = new Date(Date.now() + 180 * 86_400_000);
+      return { period_start: start.toISOString(), period_end: end.toISOString() };
+    };
+
+    it("reserves, fulfils and replays a pro-rata member seat once", async () => {
+      expect(await post("/internal/members/reserve", { order_ref: "member:1", domain: "acme.test", pubkey: B })).toEqual({
+        status: 200,
+        body: { reserved: true, already: false, domain: "acme.test", pubkey: B },
+      });
+      const fulfilled = await post("/internal/members", { order_ref: "member:1", domain: "acme.test", pubkey: B, ...period() });
+      expect(fulfilled).toEqual({
+        status: 200,
+        body: { activated: true, already: false, domain: "acme.test", pubkey: B },
+      });
+      expect(await db("workspace_members").where({ pubkey: B }).first("status")).toEqual({ status: "active" });
+      expect(await db("domains").where({ legacy_id: 5 }).first("member_seats_total")).toEqual({ member_seats_total: 3 });
+
+      expect((await post("/internal/members", { order_ref: "member:1", domain: "acme.test", pubkey: B, ...period() })).body).toEqual({
+        activated: true,
+        already: true,
+        domain: "acme.test",
+        pubkey: B,
+      });
+      expect(await db("domains").where({ legacy_id: 5 }).first("member_seats_total")).toEqual({ member_seats_total: 3 });
+    });
+
+    it("releases an unpaid reservation without consuming a seat", async () => {
+      await post("/internal/members/reserve", { order_ref: "member:2", domain: "acme.test", pubkey: C });
+      expect(await post("/internal/members/release", { order_ref: "member:2" })).toEqual({ status: 200, body: { released: true } });
+      expect(await db("workspace_members").where({ pubkey: C }).first("status")).toEqual({ status: "revoked" });
+      expect(await db("domains").where({ legacy_id: 5 }).first("member_seats_total")).toEqual({ member_seats_total: 2 });
+    });
+  });
+
+  describe("address packs", () => {
+    it("credits a pack once and expands the domain's address capacity", async () => {
+      expect(await post("/internal/address-packs", { order_ref: "pack:1", domain: "acme.test", quantity: 3 })).toEqual({
+        status: 200,
+        body: { credited: true, already: false, domain: "acme.test" },
+      });
+      expect(await db("domains").where({ legacy_id: 5 }).first("address_pack_credits")).toEqual({ address_pack_credits: 3 });
+      expect((await post("/internal/address-packs", { order_ref: "pack:1", domain: "acme.test", quantity: 3 })).body).toEqual({
+        credited: true,
+        already: true,
+        domain: "acme.test",
+      });
+      expect(await db("domains").where({ legacy_id: 5 }).first("address_pack_credits")).toEqual({ address_pack_credits: 3 });
     });
   });
 
@@ -256,14 +375,18 @@ suite("payment handoff (real Postgres)", () => {
     });
   });
 
-  it("describes a domain and its owner's pool, for seat checkout", async () => {
+  it("describes a domain and its entitlements, for seat checkout", async () => {
     const res = await fetch(`${base}/internal/domains/ACME.test`, { headers: { authorization: `Bearer ${KEY}` } });
-    expect(await res.json()).toEqual({
+    expect(await res.json()).toMatchObject({
       id: 5,
       domain: "acme.test",
       owner_pubkey: OWNER,
       status: "active",
-      pool: { total: 2, used: 1, available: 1 },
+      entitlements: {
+        term: { active: true },
+        member_seats: { total: 2, used: 1, available: 1 },
+        addresses: { used: 0, capacity: 2, included: 2, bought: 0 },
+      },
     });
     const missing = await fetch(`${base}/internal/domains/none.test`, { headers: { authorization: `Bearer ${KEY}` } });
     expect([missing.status, await missing.json()]).toEqual([404, { error: "Domain not registered" }]);

@@ -165,27 +165,36 @@ describe('AddMemberForm', () => {
 })
 
 describe('SeatsPanel', () => {
-  it('shows the shared npub pool, not a per-domain balance', () => {
+  it('shows the domain member seats and address credits', () => {
     const domain: WorkspaceDomain = {
       id: 1,
       domain: 'acme.com',
       owner_pubkey: HEX,
       status: 'active',
-      seats_total: 10,
-      seats_used: 3,
-      seat_pool: { total: 10, used: 5, available: 5, domain_used: 3 },
+      member_seats: { total: 10, used: 5, available: 5 },
+      addresses: { used: 3, capacity: 12, included: 10, bought: 2 },
+      term: { started_at: '2026-01-01T00:00:00Z', expires_at: '2027-01-01T00:00:00Z', active: true },
     }
     render(
       <SeatsPanel
         active={{ signEvent: vi.fn() } as never}
         domain={domain}
-        seatPool={domain.seat_pool!}
+        seatPool={{
+          total: 10,
+          used: 5,
+          available: 5,
+          member_seats: domain.member_seats,
+          addresses: domain.addresses,
+          term: domain.term,
+        }}
         onPurchased={async () => {}}
       />,
     )
     expect(screen.getByText(/5 available/)).toBeInTheDocument()
-    expect(screen.getByText(/shared across every domain you own/i)).toBeInTheDocument()
-    expect(screen.getByText(/This domain uses 3 of your\s+shared seats/i)).toBeInTheDocument()
+    expect(screen.getByText(/one seat per person on this domain/i)).toBeInTheDocument()
+    expect(screen.getByText(/Addresses: 3 used of 12/i)).toBeInTheDocument()
+    expect(screen.getByText(/10 included with seats, 2 from packs/i)).toBeInTheDocument()
+    expect(screen.getByText(/Address packs do not expire/i)).toBeInTheDocument()
   })
 
   it('shows the pause notice instead of the buy controls when purchases are disabled', () => {
@@ -194,19 +203,19 @@ describe('SeatsPanel', () => {
       domain: 'acme.com',
       owner_pubkey: HEX,
       status: 'active',
-      seat_pool: { total: 10, used: 5, available: 5, domain_used: 3 },
+      member_seats: { total: 10, used: 5, available: 5 },
     }
     render(
       <SeatsPanel
         active={{ signEvent: vi.fn() } as never}
         domain={domain}
-        seatPool={domain.seat_pool!}
+        seatPool={{ total: 10, used: 5, available: 5, member_seats: domain.member_seats }}
         disabled
         onPurchased={async () => {}}
       />,
     )
     expect(screen.getByText(/purchases are temporarily paused/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /buy seats/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /buy member seats/i })).not.toBeInTheDocument()
   })
 })
 
@@ -230,7 +239,7 @@ describe('DomainsPanel', () => {
 
 describe('SetupProgress', () => {
   it('renders a breadcrumb trail with the current step emphasised', () => {
-    render(<SetupProgress steps={buildSteps({ active: false, seatsUsed: 0 })} />)
+    render(<SetupProgress steps={buildSteps({ active: false, addressesUsed: 0 })} />)
     const trail = screen.getByRole('list', { name: /setup progress/i })
     // Every step appears as a crumb, and the current one is marked.
     expect(within(trail).getByText('Add your domain')).toBeInTheDocument()
@@ -245,7 +254,7 @@ describe('SetupProgress', () => {
     const onGoToStep = vi.fn()
     render(
       <SetupProgress
-        steps={buildSteps({ active: true, seatsUsed: 0 })}
+        steps={buildSteps({ active: true, addressesUsed: 0 })}
         onGoToStep={onGoToStep}
       />,
     )
@@ -276,6 +285,8 @@ describe('MemberRow', () => {
         domain="acme.com"
         busy={false}
         onRevokeAddress={onRevoke}
+        onAddHolder={async () => {}}
+        onRemoveHolder={() => {}}
         onRemove={() => {}}
       />,
     )

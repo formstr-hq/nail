@@ -1,117 +1,196 @@
 import type { Db } from "../db.js";
 
 /**
- * Seats, kept exactly as the backend keeps them (services/seats.ts and
- * models/workspaceSeatPools.ts):
+ * Domain-scoped entitlements.
  *
- * - Seats belong to the owner's npub: one pool per owner, shared by all the
- *   domains they own (`seat_pools`).
- * - Each domain also keeps its own `seats_used` counter — what `domain_used`
- *   reports — moved in the same transaction as the pool.
- * - Consuming is a conditional UPDATE (`seats_used < seats_total`), so two
- *   assignments racing for the last seat cannot both win.
+ * - A member seat is one active `workspace_members` row on one domain.
+ * - The domain's `member_seats_total` is the number of paid seats. A prepaid
+ *   seat can be assigned without another payment; beyond that the backend
+ *   sells a pro-rata seat and calls the internal member route.
+ * - Each active member seat adds two address credits to its own domain.
+ * - Address packs add permanent credits to one domain.
+ * - The domain term is one year. Addresses only resolve while the term is
+ *   active. An expired term does not delete rows.
  *
- * The import fills `seat_pools` with what the backend reports, including the
- * seed it computes for owners without a stored pool. An owner who first
- * appears here natively starts from the sum of their domains' counters — the
- * same seed the backend would compute when no payments exist.
+ * All counts are derived from the rows, so a counter cannot drift. The legacy
+ * `domains.seats_total` / `seats_used` columns are kept in step for older
+ * clients and for the rollback export.
  */
 
-export interface SeatView {
+export interface TermView {
+  started_at: Date | string | null;
+  expires_at: Date | string | null;
+  active: boolean;
+}
+
+export interface MemberSeatView {
   total: number;
   used: number;
   available: number;
 }
 
-export interface OwnerSeats extends SeatView {
-  domains: Array<{ domain: string; used: number }>;
+export interface AddressCreditView {
+  used: number;
+  capacity: number;
+  included: number;
+  bought: number;
 }
 
-function view(row: { seats_total: number; seats_used: number } | undefined): SeatView {
-  const total = Number(row?.seats_total ?? 0);
-  const used = Number(row?.seats_used ?? 0);
-  return { total, used, available: Math.max(0, total - used) };
+export interface DomainEntitlements {
+  term: TermView;
+  member_seats: MemberSeatView;
+  addresses: AddressCreditView;
 }
 
-async function seed(db: Db, owner: string): Promise<{ seats_total: number; seats_used: number }> {
-  const row = await db("domains")
-    .where({ owner_pubkey: owner })
-    .select(db.raw("coalesce(sum(seats_total), 0)::int as seats_total"), db.raw("coalesce(sum(seats_used), 0)::int as seats_used"))
-    .first();
-  return { seats_total: Number(row?.seats_total ?? 0), seats_used: Number(row?.seats_used ?? 0) };
+export interface DomainSeats extends MemberSeatView, DomainEntitlements {
+  /** This domain's member usage, the old `domain_used` field. */
+  domain_used: number;
 }
 
-/** The owner's pool as the API reports it (without creating one). */
-export async function poolView(db: Db, owner: string): Promise<SeatView> {
-  const row = await db("seat_pools").where({ owner_pubkey: owner }).first("seats_total", "seats_used");
-  return view(row ?? (await seed(db, owner)));
+export interface OwnerDomainSeats extends MemberSeatView, DomainEntitlements {
+  domain: string;
 }
 
-/** `GET /api/workspace/seats` and the `seats` of `domains/mine`. */
+export interface OwnerSeats extends MemberSeatView {
+  domains: OwnerDomainSeats[];
+}
+
+/** A term is active when it has an end and that end is still in the future. */
+export function termActive(expiresAt: Date | string | null | undefined, now = new Date()): boolean {
+  if (!expiresAt) return false;
+  const expires = expiresAt instanceof Date ? expiresAt : new Date(expiresAt);
+  return Number.isFinite(expires.getTime()) && expires.getTime() > now.getTime();
+}
+
+function termView(startedAt: Date | string | null, expiresAt: Date | string | null, now = new Date()): TermView {
+  return { started_at: startedAt, expires_at: expiresAt, active: termActive(expiresAt, now) };
+}
+
+const n = (value: unknown) => Number(value ?? 0);
+
+interface DomainCountsRow {
+  id: number;
+  domain: string;
+  term_started_at: Date | null;
+  term_expires_at: Date | null;
+  member_seats_total: number;
+  address_pack_credits: number;
+  members_used: number | string;
+  addresses_used: number | string;
+}
+
+function countsQuery(db: Db) {
+  return db("domains as d").select(
+    "d.id",
+    "d.domain",
+    "d.term_started_at",
+    "d.term_expires_at",
+    "d.member_seats_total",
+    "d.address_pack_credits",
+    db.raw(
+      "(select count(*) from workspace_members m where m.domain_id = d.id and m.status = 'active' and d.term_expires_at > now())::int as members_used",
+    ),
+    db.raw(
+      "(select count(*) from addresses a where a.domain_id = d.id and a.status = 'active')::int as addresses_used",
+    ),
+  );
+}
+
+function entitlementsOf(row: DomainCountsRow): DomainEntitlements {
+  const used = n(row.members_used);
+  const total = n(row.member_seats_total);
+  const included = 2 * used;
+  const bought = n(row.address_pack_credits);
+  return {
+    term: termView(row.term_started_at, row.term_expires_at),
+    member_seats: { total, used, available: Math.max(0, total - used) },
+    addresses: {
+      used: n(row.addresses_used),
+      capacity: included + bought,
+      included,
+      bought,
+    },
+  };
+}
+
+/** One domain's term, member seats and address credits. Null when absent. */
+export async function domainEntitlements(db: Db, domainId: number): Promise<DomainEntitlements | null> {
+  const row = await countsQuery(db).where("d.id", domainId).first<DomainCountsRow>();
+  return row ? entitlementsOf(row) : null;
+}
+
+/** The old `domainSeats` shape plus the new fields. Null when absent. */
+export async function domainSeats(db: Db, domainId: number): Promise<DomainSeats | null> {
+  const row = await countsQuery(db).where("d.id", domainId).first<DomainCountsRow>();
+  if (!row) return null;
+  const e = entitlementsOf(row);
+  return { ...e.member_seats, domain_used: e.member_seats.used, ...e };
+}
+
+/** The owner's domains, one row each. The aggregate keeps the old shape. */
 export async function ownerSeats(db: Db, owner: string): Promise<OwnerSeats> {
-  const [pool, domains] = await Promise.all([
-    poolView(db, owner),
-    db("domains").where({ owner_pubkey: owner }).orderBy("id").select("domain", "seats_used"),
-  ]);
-  return { ...pool, domains: domains.map((d) => ({ domain: d.domain, used: Number(d.seats_used ?? 0) })) };
+  const rows = await countsQuery(db).where("d.owner_pubkey", owner).orderBy("d.id");
+  const domains: OwnerDomainSeats[] = rows.map((row) => {
+    const e = entitlementsOf(row);
+    return { domain: row.domain, ...e.member_seats, ...e };
+  });
+  const total = domains.reduce((sum, d) => sum + d.total, 0);
+  const used = domains.reduce((sum, d) => sum + d.used, 0);
+  return { total, used, available: Math.max(0, total - used), domains };
 }
 
-/** One domain's view: its owner's pool plus its own usage. */
-export async function domainSeats(db: Db, domainId: number): Promise<(SeatView & { domain_used: number }) | null> {
-  const domain = await db("domains").where({ id: domainId }).first("owner_pubkey", "seats_used");
-  if (!domain) return null;
-  return { ...(await poolView(db, domain.owner_pubkey)), domain_used: Number(domain.seats_used ?? 0) };
+/** Lock the domain row so two assignments cannot both pass the last seat. */
+export async function lockDomain(
+  trx: Db,
+  domainId: number,
+): Promise<DomainCountsRow | undefined> {
+  return countsQuery(trx).where("d.id", domainId).forUpdate().first<DomainCountsRow>();
 }
 
-/** Store the owner's pool if they have none yet, seeded from their domains' counters. */
-export async function ensurePool(trx: Db, owner: string): Promise<void> {
-  const s = await seed(trx, owner);
-  await trx("seat_pools").insert({ owner_pubkey: owner, ...s }).onConflict("owner_pubkey").ignore();
-}
+export type SeatResult = "ok" | "full" | "no-domain" | "no-term";
 
-/** Take one seat for an address on this domain. */
-export async function consumeSeat(trx: Db, domainId: number): Promise<"ok" | "full" | "no-domain"> {
-  const domain = await trx("domains").where({ id: domainId }).first("owner_pubkey");
-  if (!domain) return "no-domain";
-  await ensurePool(trx, domain.owner_pubkey);
-  const updated = await trx("seat_pools")
-    .where({ owner_pubkey: domain.owner_pubkey })
-    .whereRaw("seats_used < seats_total")
-    .increment("seats_used", 1)
-    .update({ updated_at: trx.fn.now() });
-  if (!updated) return "full";
-  await trx("domains").where({ id: domainId }).increment("seats_used", 1).update({ updated_at: trx.fn.now() });
+/** Take a prepaid member seat on this domain, if one is free. */
+export async function consumeMemberSeat(trx: Db, domainId: number): Promise<SeatResult> {
+  const row = await lockDomain(trx, domainId);
+  if (!row) return "no-domain";
+  if (!termActive(row.term_expires_at)) return "no-term";
+  const used = n(row.members_used);
+  if (used >= n(row.member_seats_total)) return "full";
   return "ok";
 }
 
-/** Give back `count` seats (never below zero). */
-export async function releaseSeats(trx: Db, domainId: number, count: number): Promise<void> {
-  if (count <= 0) return;
-  const domain = await trx("domains").where({ id: domainId }).first("owner_pubkey");
-  if (!domain) return;
-  await ensurePool(trx, domain.owner_pubkey);
-  await trx("seat_pools")
-    .where({ owner_pubkey: domain.owner_pubkey })
-    .update({ seats_used: trx.raw("greatest(seats_used - ?, 0)", [count]), updated_at: trx.fn.now() });
-  await trx("domains")
-    .where({ id: domainId })
-    .update({ seats_used: trx.raw("greatest(seats_used - ?, 0)", [count]), updated_at: trx.fn.now() });
+/** Take one address credit on this domain, if the domain has capacity. */
+export async function consumeAddressCredit(trx: Db, domainId: number): Promise<SeatResult> {
+  const row = await lockDomain(trx, domainId);
+  if (!row) return "no-domain";
+  if (!termActive(row.term_expires_at)) return "no-term";
+  const included = 2 * n(row.members_used);
+  const capacity = included + n(row.address_pack_credits);
+  if (n(row.addresses_used) >= capacity) return "full";
+  return "ok";
 }
 
-/**
- * Recount the owner's used seats from the addresses actually held on their
- * domains (after a domain is deleted, its addresses stop counting).
- */
-export async function recountOwnerSeats(trx: Db, owner: string): Promise<number> {
-  await ensurePool(trx, owner);
-  const row = await trx("address_holders as h")
-    .join("workspace_members as m", "m.id", "h.member_id")
-    .join("domains as d", "d.id", "m.domain_id")
-    .where("d.owner_pubkey", owner)
-    .where("h.status", "active")
-    .count<{ count: string }[]>("h.id as count")
-    .first();
-  const used = Number(row?.count ?? 0);
-  await trx("seat_pools").where({ owner_pubkey: owner }).update({ seats_used: used, updated_at: trx.fn.now() });
+/** Keep the legacy per-domain counters in step with the derived counts. */
+export async function syncDomainCounters(trx: Db, domainId: number): Promise<number> {
+  const row = await trx("domains").where({ id: domainId }).first("member_seats_total", "term_expires_at");
+  if (!row) return 0;
+  const members = termActive(row.term_expires_at)
+    ? await trx("workspace_members")
+        .where({ domain_id: domainId, status: "active" })
+        .count<{ count: string }[]>("id as count")
+        .first()
+    : undefined;
+  const used = n(members?.count);
+  await trx("domains")
+    .where({ id: domainId })
+    .update({ seats_used: used, seats_total: n(row.member_seats_total), updated_at: trx.fn.now() });
   return used;
+}
+
+/** Does this pubkey already hold an active member seat on the domain? */
+export async function hasMemberSeat(db: Db, domainId: number, pubkey: string): Promise<boolean> {
+  const row = await db("workspace_members")
+    .where({ domain_id: domainId, pubkey, status: "active" })
+    .first("id");
+  return Boolean(row);
 }

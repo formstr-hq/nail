@@ -54,7 +54,7 @@ export async function authorizeSender(params: {
   if (lookup.status === "not-found") {
     return { ok: false, reason: `No NIP-05 record for ${params.from}` };
   }
-  if (lookup.pubkey !== params.sealPubkey) {
+  if (!lookup.pubkeys.includes(params.sealPubkey)) {
     return { ok: false, reason: `${params.from} is not owned by the sending key` };
   }
 

@@ -70,7 +70,7 @@ function buildRawWithAttachment(
 }
 
 function foundResult(pubkey = PUBKEY): Nip05Result {
-  return { status: "found", pubkey };
+  return { status: "found", pubkey, pubkeys: [pubkey] };
 }
 
 function makeUserResolver(relays: string[] = ["wss://relay.example"]): UserResolver {
@@ -143,6 +143,31 @@ describe("handleMessage", () => {
         extraTags: [["delivered-to", "alice@mailstr.app"]],
       }),
     );
+  });
+
+  it("delivers one wrap per holder of a shared address", async () => {
+    const OTHER = "b".repeat(64);
+    mockedLookup.mockResolvedValue({ status: "found", pubkey: PUBKEY, pubkeys: [PUBKEY, OTHER] });
+    mockedPublish.mockResolvedValue(true);
+    const resolver = new UserResolver([], [], 10, 1000);
+    const relays = vi.spyOn(resolver, "getDmRelays").mockResolvedValue(["wss://relay.example"]);
+
+    await expect(handleMessage(RAW, "team@mailstr.app", resolver)).resolves.toBeUndefined();
+
+    expect(relays).toHaveBeenCalledTimes(2);
+    expect(relays).toHaveBeenCalledWith(PUBKEY);
+    expect(relays).toHaveBeenCalledWith(OTHER);
+    expect(mockedPublish.mock.calls.map((call) => call[0].recipientPubkey)).toEqual([PUBKEY, OTHER]);
+  });
+
+  it("accepts the message when one holder fails but another receives it", async () => {
+    const OTHER = "b".repeat(64);
+    mockedLookup.mockResolvedValue({ status: "found", pubkey: PUBKEY, pubkeys: [PUBKEY, OTHER] });
+    mockedPublish.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const resolver = makeUserResolver();
+
+    await expect(handleMessage(RAW, "team@mailstr.app", resolver)).resolves.toBeUndefined();
+    expect(mockedPublish).toHaveBeenCalledTimes(2);
   });
 
   it("records the envelope recipient even when the To header names another mailbox", async () => {

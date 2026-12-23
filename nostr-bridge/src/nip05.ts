@@ -1,7 +1,7 @@
 import { normalizeLocalpart, splitAddress } from "./protocol/address.js";
 
 export type Nip05Result =
-  | { status: "found"; pubkey: string }
+  | { status: "found"; pubkey: string; pubkeys: string[] }
   | { status: "not-found" }
   | { status: "error"; message: string };
 
@@ -57,16 +57,18 @@ async function lookupResolver(address: string): Promise<Nip05Result | null> {
   if (res.status === 404) return { status: "not-found" };
   if (!res.ok) return { status: "error", message: `HTTP ${res.status}` };
 
-  let body: { pubkey?: string };
+  let body: { pubkey?: string; pubkeys?: unknown };
   try {
-    body = (await res.json()) as { pubkey?: string };
+    body = (await res.json()) as { pubkey?: string; pubkeys?: unknown };
   } catch (err) {
     return { status: "error", message: (err as Error).message };
   }
 
-  return body.pubkey
-    ? { status: "found", pubkey: body.pubkey }
-    : { status: "not-found" };
+  const list = Array.isArray(body.pubkeys)
+    ? [...new Set(body.pubkeys.filter((p): p is string => typeof p === "string" && p.length > 0))]
+    : [];
+  if (list.length === 0 && typeof body.pubkey === "string" && body.pubkey) list.push(body.pubkey);
+  return list.length > 0 ? { status: "found", pubkey: list[0], pubkeys: list } : { status: "not-found" };
 }
 
 /**
@@ -96,6 +98,7 @@ async function lookupResolver(address: string): Promise<Nip05Result | null> {
 export async function lookupNip05(
   address: string,
   baseUrl?: string,
+  options: { preferResolver?: boolean } = {},
 ): Promise<Nip05Result> {
   const parts = splitAddress(address);
   if (!parts) return { status: "error", message: `malformed address: ${address}` };
@@ -103,6 +106,13 @@ export async function lookupNip05(
   const name = normalizeLocalpart(address);
   const base = baseUrl ?? `https://${parts.domain}`;
   const url = `${base}/.well-known/nostr.json?name=${encodeURIComponent(name)}`;
+
+  // A managed domain's backend resolver is authoritative and returns every
+  // holder. Ask it first so a single-valued well-known cannot hide co-holders.
+  if (options.preferResolver) {
+    const viaResolver = await lookupResolver(address);
+    if (viaResolver !== null) return viaResolver;
+  }
 
   // "answered" carries a usable body; "absent" is a definitive no; "unusable"
   // means there was no answer at all (see the doc comment above).
@@ -132,7 +142,7 @@ export async function lookupNip05(
 
   if (wellKnown.kind === "answered") {
     const pubkey = wellKnown.names?.[name];
-    if (pubkey) return { status: "found", pubkey };
+    if (pubkey) return { status: "found", pubkey, pubkeys: [pubkey] };
     // The domain serves a real NIP-05 document and does not list this name.
     // Normally that is its final answer. Give the resolver one look anyway
     // (cheap server-to-server, and a managed domain could serve a well-known

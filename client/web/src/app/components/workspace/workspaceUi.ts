@@ -135,10 +135,10 @@ export function nextTab(tab: WorkspaceTab): WorkspaceTab | null {
  */
 export function buildSteps(input: {
   active: boolean
-  seatsUsed: number
+  addressesUsed: number
 }): SetupStep[] {
-  const { active, seatsUsed } = input
-  const addressesAssigned = seatsUsed > 0
+  const { active, addressesUsed } = input
+  const addressesAssigned = addressesUsed > 0
   return [
     {
       id: 'add',

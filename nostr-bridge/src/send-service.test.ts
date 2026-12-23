@@ -62,7 +62,7 @@ describe("resolveRecipient", () => {
   });
 
   it("resolves an address through NIP-05", async () => {
-    mockedLookup.mockResolvedValue({ status: "found", pubkey: PUBKEY });
+    mockedLookup.mockResolvedValue({ status: "found", pubkey: PUBKEY, pubkeys: [PUBKEY] });
     expect(await resolveRecipient("alice@mailstr.app")).toEqual({
       ok: true,
       pubkey: PUBKEY,

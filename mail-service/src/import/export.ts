@@ -56,7 +56,6 @@ export async function exportToLegacy(service: Knex, legacy: Knex): Promise<Expor
         addresses: await trx("addresses").select("*"),
         holders: await trx("address_holders").orderBy("created_at").orderBy("id").select("*"),
         members: await trx("workspace_members").select("*"),
-        pools: await trx("seat_pools").select("*"),
         tombstones: await trx("export_tombstones").select("table_name", "exposed_id"),
       };
     },
@@ -67,11 +66,30 @@ export async function exportToLegacy(service: Knex, legacy: Knex): Promise<Expor
   const addressId = new Map<number, number>(state.addresses.map((a) => [a.id, exposeId(a.legacy_nip05_id, a.id)]));
   const memberId = new Map<number, number>(state.members.map((m) => [m.id, exposeId(m.legacy_id, m.id)]));
 
-  // The holder that speaks for an address: the live one, else the most recent.
+  // The backend's `nip05` row carries one pubkey. Prefer the public holder.
+  // Other holders of a shared address cannot be represented there; the
+  // rollback keeps the public one, and the rest have to be re-created by hand.
   const holderOf = new Map<number, (typeof state.holders)[number]>();
   for (const h of state.holders) {
     const current = holderOf.get(h.address_id);
-    if (!current || current.status !== "active" || h.status === "active") holderOf.set(h.address_id, h);
+    if (!current) {
+      holderOf.set(h.address_id, h);
+      continue;
+    }
+    if (h.is_public && !current.is_public) holderOf.set(h.address_id, h);
+    else if (!h.is_public && !current.is_public && current.status !== "active" && h.status === "active") {
+      holderOf.set(h.address_id, h);
+    }
+  }
+
+  // The owner-level pool is derived: the backend still reads a single pool per
+  // owner, while the mail service counts member seats per domain.
+  const pools = new Map<string, { owner_pubkey: string; seats_total: number; seats_used: number }>();
+  for (const d of state.domains) {
+    const p = pools.get(d.owner_pubkey) ?? { owner_pubkey: d.owner_pubkey, seats_total: 0, seats_used: 0 };
+    p.seats_total += Number(d.member_seats_total ?? 0);
+    p.seats_used += Number(d.seats_used ?? 0);
+    pools.set(d.owner_pubkey, p);
   }
 
   // A revoked address survives only as a workspace address (it has a member
@@ -120,7 +138,7 @@ export async function exportToLegacy(service: Knex, legacy: Knex): Promise<Expor
           status: d.status,
           dns_token: d.dns_token,
           verified_at: d.verified_at,
-          seats_total: d.seats_total,
+          seats_total: d.member_seats_total,
           seats_used: d.seats_used,
           created_at: d.created_at,
           updated_at: d.updated_at,
@@ -189,7 +207,7 @@ export async function exportToLegacy(service: Knex, legacy: Knex): Promise<Expor
       report.links += 1;
     }
 
-    for (const p of state.pools) {
+    for (const p of pools.values()) {
       await trx("workspace_seat_pools")
         .insert({ owner_pubkey: p.owner_pubkey, seats_total: p.seats_total, seats_used: p.seats_used })
         .onConflict("owner_pubkey")

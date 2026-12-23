@@ -32,12 +32,27 @@ const base = {
 const toBridge = (wraps: Event[]) =>
   wraps.filter((w) => w.tags.some((t) => t[0] === 'p' && t[1] === BRIDGE_PK))
 
-beforeEach(() => {
-  clearProbeCache()
+function stubNames(names: Record<string, string>) {
   vi.stubGlobal(
     'fetch',
-    vi.fn(() => new Response(JSON.stringify({ names: { alice: ALICE_PK } }))),
+    vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/nip-05/resolve')) {
+        const address = new URL(url, 'http://localhost').searchParams.get('address') ?? ''
+        const local = address.split('@')[0].toLowerCase()
+        const pubkey = names[local]
+        return new Response(JSON.stringify(pubkey ? { pubkey, pubkeys: [pubkey] } : {}), {
+          status: pubkey ? 200 : 404,
+        })
+      }
+      return new Response(JSON.stringify({ names }))
+    }),
   )
+}
+
+beforeEach(() => {
+  clearProbeCache()
+  stubNames({ alice: ALICE_PK })
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -352,10 +367,7 @@ describe('buildWraps', () => {
   it('produces no bridge wrap when every recipient is Nostr-native', async () => {
     // Must be a real curve point: sealing performs an ECDH against it.
     const bobPk = getPublicKey(generateSecretKey())
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => new Response(JSON.stringify({ names: { alice: ALICE_PK, bob: bobPk } }))),
-    )
+    stubNames({ alice: ALICE_PK, bob: bobPk })
     const { wraps } = await buildWraps({ ...base, to: ['bob@mailstr.app'] })
     expect(toBridge(wraps)).toHaveLength(0)
     // recipient + self
@@ -382,10 +394,7 @@ describe('buildWraps', () => {
   // never touch the bridge, so the npub is a fine sender there.
   it('allows an npub From for internal (Nostr-direct) recipients', async () => {
     const bobPk = getPublicKey(generateSecretKey())
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => new Response(JSON.stringify({ names: { bob: bobPk } }))),
-    )
+    stubNames({ bob: bobPk })
     const { wraps, errors } = await buildWraps({
       ...base,
       from: { address: `${ALICE_NPUB}@mailstr.app` },

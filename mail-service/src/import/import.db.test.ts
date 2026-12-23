@@ -114,8 +114,8 @@ suite("legacy import (real Postgres)", () => {
     });
 
     await legacy("domains").insert([
-      { id: 1, domain: "acme.test", owner_pubkey: OWNER, status: "active" },
-      { id: 2, domain: "old.test", owner_pubkey: OWNER, status: "suspended" },
+      { id: 1, domain: "acme.test", owner_pubkey: OWNER, status: "active", seats_total: 1, seats_used: 1 },
+      { id: 2, domain: "old.test", owner_pubkey: OWNER, status: "suspended", seats_total: 1, seats_used: 1 },
     ]);
     await legacy("nip05").insert([
       { id: 1, pubkey: A, nip05: "alice", domain: "mailstr.app" },
@@ -253,28 +253,28 @@ suite("legacy import (real Postgres)", () => {
     expect(await target("workspace_members").where({ legacy_id: 2 }).first()).toBeUndefined();
   });
 
-  it("imports seat pools as the backend reports them, computing the seed for owners without one", async () => {
+  it("imports per-domain seat totals and grants credits so existing addresses fit", async () => {
     const C = "c".repeat(64);
-    const D = "d".repeat(64);
-    // A pooled owner: the row as it is.
-    await legacy("workspace_seat_pools").insert({ owner_pubkey: OWNER, seats_total: 10, seats_used: 3 });
-    // An unpooled owner: legacy per-domain counters + an active order whose
-    // domain is gone (owned directly).
+    // A domain that still has its backend seat counter and one held address.
     await legacy("domains").insert({ id: 3, domain: "c.test", owner_pubkey: C, status: "active", seats_total: 2, seats_used: 1 });
-    await legacy("workspace_orders").insert({ domain_id: 999, seats: 5, status: "active", owner_pubkey: C });
-    // An owner known only through an old order's invoice (no owner recorded).
-    const [order] = await legacy("workspace_orders").insert({ domain_id: 998, seats: 4, status: "active", owner_pubkey: null }).returning("id");
-    await legacy("invoices").insert({ product: "workspace", pubkey: D, product_id: order.id });
-    // An inactive order counts for nothing.
-    await legacy("workspace_orders").insert({ domain_id: 997, seats: 50, status: "inactive", owner_pubkey: C });
+    await legacy("nip05").insert({ id: 20, pubkey: C, nip05: "c1", domain: "c.test" });
+    await legacy("domain_members").insert({ id: 20, domain_id: 3, pubkey: C, status: "active", nip05_id: 20 });
+    await legacy("domain_member_addresses").insert({ member_id: 20, nip05_id: 20, status: "active" });
 
     await importOnce();
-    const pools = await target("seat_pools").orderBy("owner_pubkey").select("owner_pubkey", "seats_total", "seats_used");
-    expect(pools).toEqual([
-      { owner_pubkey: OWNER, seats_total: 10, seats_used: 3 },
-      { owner_pubkey: C, seats_total: 7, seats_used: 1 },
-      { owner_pubkey: D, seats_total: 4, seats_used: 0 },
-    ]);
+
+    expect(await target("domains").where({ legacy_id: 1 }).first("member_seats_total", "seats_total", "seats_used")).toMatchObject({
+      member_seats_total: 1,
+      seats_total: 1,
+      seats_used: 1,
+    });
+    expect(await target("domains").where({ legacy_id: 3 }).first("member_seats_total", "address_pack_credits", "seats_used")).toMatchObject({
+      member_seats_total: 2,
+      address_pack_credits: 0,
+      seats_used: 1,
+    });
+    // The owner-level pool is gone.
+    expect(await target.schema.hasTable("seat_pools")).toBe(false);
   });
 
   it("copies the backend's operators, and follows changes to them", async () => {

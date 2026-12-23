@@ -1,6 +1,6 @@
 import { nip19 } from 'nostr-tools'
 import { isNpub, isHexPubkey, splitAddress } from '@protocol'
-import { probeNip05 } from '@/app/lib/nostr/nip05'
+import { probeNip05All } from '@/app/lib/nostr/nip05'
 
 export interface ResolveContext {
   /** Domains this deployment serves NIP-05 records for. */
@@ -82,9 +82,17 @@ export async function resolveRecipients(
         }
       }
 
-      const pubkey = await probeNip05(trimmed)
-      if (pubkey) {
-        out.nostr.push({ pubkey, headerAddress: trimmed })
+      const pubkeys = await probeNip05All(
+        trimmed,
+        undefined,
+        ctx.localDomains.includes(parts.domain),
+      )
+      if (pubkeys && pubkeys.length > 0) {
+        // A shared address has several holders. Each needs its own copy,
+        // encrypted to its own key.
+        for (const pubkey of pubkeys) {
+          out.nostr.push({ pubkey, headerAddress: trimmed })
+        }
         return
       }
 

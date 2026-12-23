@@ -20,7 +20,7 @@ export type Nip05State =
  * tell a liar apart from an outage.
  */
 export type Nip05Lookup =
-  | { status: 'found'; pubkey: string }
+  | { status: 'found'; pubkey: string; pubkeys: string[] }
   | { status: 'not-found' }
   | { status: 'error'; message: string }
 
@@ -33,9 +33,9 @@ export const BRIDGE_PROBE_TIMEOUT_MS = 4000
 const NEGATIVE_TTL_MS = 24 * 60 * 60_000
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60_000
 
-type Entry = { pubkey: string | null; expires: number }
+type Entry = { pubkey: string | null; pubkeys: string[] | null; expires: number }
 const cache = new Map<string, Entry>()
-const inFlight = new Map<string, Promise<string | null>>()
+const inFlight = new Map<string, Promise<string[] | null>>()
 
 /**
  * How many NIP-05 fetches may be in flight at once.
@@ -97,7 +97,7 @@ export function isKnownLegacyDomain(domain: string): boolean {
 
 function seedNegativeCache(): void {
   for (const domain of KNOWN_LEGACY) {
-    cache.set(`__domain__:${domain}`, { pubkey: null, expires: Infinity })
+    cache.set(`__domain__:${domain}`, { pubkey: null, pubkeys: null, expires: Infinity })
   }
 }
 seedNegativeCache()
@@ -135,12 +135,23 @@ export function clearProbeCache(): void {
  * so a cached negative never flashes "checking" again.
  */
 export function peekNip05(address: string): { pubkey: string | null } | null {
+  const entry = peekEntry(address)
+  return entry ? { pubkey: entry.pubkey } : null
+}
+
+/** As `peekNip05`, but every holder of the address. */
+export function peekNip05All(address: string): { pubkeys: string[] | null } | null {
+  const entry = peekEntry(address)
+  return entry ? { pubkeys: entry.pubkeys } : null
+}
+
+function peekEntry(address: string): Entry | null {
   const parts = splitAddress(address)
   if (!parts) return null
   const domainEntry = cache.get(`__domain__:${parts.domain}`)
-  if (domainEntry && domainEntry.expires > Date.now()) return { pubkey: null }
+  if (domainEntry && domainEntry.expires > Date.now()) return domainEntry
   const cached = cache.get(`${parts.localpart}@${parts.domain}`)
-  if (cached && cached.expires > Date.now()) return { pubkey: cached.pubkey }
+  if (cached && cached.expires > Date.now()) return cached
   return null
 }
 
@@ -166,11 +177,12 @@ export function peekNip05(address: string): { pubkey: string | null } | null {
 export async function lookupNip05ForAuth(
   address: string,
   timeoutMs: number = BRIDGE_PROBE_TIMEOUT_MS,
+  preferResolver = false,
 ): Promise<Nip05Lookup> {
   const parts = splitAddress(address)
   if (!parts) return { status: 'error', message: `malformed address: ${address}` }
 
-  const key = `${parts.localpart}@${parts.domain}`
+  const key = `${parts.localpart}@${parts.domain}${preferResolver ? '#holders' : ''}`
   const cached = authCache.get(key)
   if (cached && cached.expires > Date.now()) return cached.verdict
 
@@ -178,10 +190,21 @@ export async function lookupNip05ForAuth(
   if (pending) return pending
 
   const query = (async (): Promise<Nip05Lookup> => {
+    // A local/workspace address may have several holders. The backend resolver
+    // is the authority; a single-valued well-known would hide the co-holders.
+    if (preferResolver) {
+      const viaResolver = await probeResolver(address, timeoutMs)
+      if (viaResolver === null) return { status: 'not-found' }
+      if (viaResolver === undefined) {
+        return { status: 'error', message: `NIP-05 lookup failed for ${address}` }
+      }
+      return { status: 'found', pubkey: viaResolver[0], pubkeys: viaResolver }
+    }
+
     // "answered" carries a usable document; "absent" is a 404; "unusable" is
     // no usable answer at all (network failure, non-2xx, non-JSON body).
     let wellKnown:
-      | { kind: 'found'; pubkey: string }
+      | { kind: 'found'; pubkeys: string[] }
       | { kind: 'answered'; names?: Record<string, string> }
       | { kind: 'absent' }
       | { kind: 'unusable' }
@@ -200,7 +223,7 @@ export async function lookupNip05ForAuth(
           const json = (await res.json()) as { names?: Record<string, string> }
           const pubkey = json.names?.[parts.localpart]
           wellKnown = pubkey
-            ? { kind: 'found', pubkey }
+            ? { kind: 'found', pubkeys: [pubkey] }
             : { kind: 'answered', names: json.names }
         } catch {
           // An SPA answering 200 for every path lands here, not in "absent".
@@ -212,11 +235,11 @@ export async function lookupNip05ForAuth(
     }
 
     if (wellKnown.kind === 'found') {
-      return { status: 'found', pubkey: wellKnown.pubkey }
+      return { status: 'found', pubkey: wellKnown.pubkeys[0], pubkeys: wellKnown.pubkeys }
     }
 
     const viaResolver = await probeResolver(address, timeoutMs)
-    if (viaResolver) return { status: 'found', pubkey: viaResolver }
+    if (viaResolver) return { status: 'found', pubkey: viaResolver[0], pubkeys: viaResolver }
 
     // A document did answer and simply lacks this name: normally its final
     // answer. No usable document at all + resolver unreachable is a genuine
@@ -252,7 +275,7 @@ export async function lookupNip05ForAuth(
  * The distinction matters on the routing path: a negative here sends mail
  * through the legacy bridge instead of Nostr-direct.
  */
-async function probeResolver(address: string, timeoutMs: number): Promise<string | null | undefined> {
+async function probeResolver(address: string, timeoutMs: number): Promise<string[] | null | undefined> {
   try {
     const res = await fetch(
       apiUrl(`/api/nip-05/resolve?address=${encodeURIComponent(address)}`),
@@ -260,15 +283,19 @@ async function probeResolver(address: string, timeoutMs: number): Promise<string
     )
     if (res.status === 404) return null
     if (!res.ok) return undefined
-    const json = (await res.json()) as { pubkey?: string }
-    return typeof json.pubkey === 'string' ? json.pubkey : null
+    const json = (await res.json()) as { pubkey?: string; pubkeys?: unknown }
+    const list = Array.isArray(json.pubkeys)
+      ? [...new Set(json.pubkeys.filter((p): p is string => typeof p === 'string' && p.length > 0))]
+      : []
+    if (list.length === 0 && typeof json.pubkey === 'string' && json.pubkey) list.push(json.pubkey)
+    return list.length > 0 ? list : null
   } catch {
     return undefined
   }
 }
 
 /**
- * Look up an address via NIP-05, bounded and cached.
+ * Look up every holder of an address via NIP-05, bounded and cached.
  *
  * The timeout is fail-safe rather than fail-open: on timeout this resolves to
  * null and the caller routes to the bridge, so the worst case is a detour
@@ -278,62 +305,82 @@ async function probeResolver(address: string, timeoutMs: number): Promise<string
  * routing purposes, so they share a return value — but only negatives get the
  * short TTL, so a transient network blip cannot mark a domain legacy forever.
  *
- * When the domain's own well-known does not answer, the backend resolver gets
- * a turn — that is the only path that works for workspace domains.
+ * A NIP-05 document is single-valued, so a well-known hit is one holder. A
+ * workspace address may have several; the backend resolver returns them all.
  */
-export async function probeNip05(
+export async function probeNip05All(
   address: string,
   timeoutMs: number = PROBE_TIMEOUT_MS,
-): Promise<string | null> {
+  preferResolver = false,
+): Promise<string[] | null> {
   const parts = splitAddress(address)
   if (!parts) return null
 
-  const domainEntry = cache.get(`__domain__:${parts.domain}`)
-  if (domainEntry && domainEntry.expires > Date.now()) return null
-
   const key = `${parts.localpart}@${parts.domain}`
-  const cached = cache.get(key)
-  if (cached && cached.expires > Date.now()) return cached.pubkey
+  if (!preferResolver) {
+    const domainEntry = cache.get(`__domain__:${parts.domain}`)
+    if (domainEntry && domainEntry.expires > Date.now()) return null
 
-  const pending = inFlight.get(key)
-  if (pending) return pending
+    const cached = cache.get(key)
+    if (cached && cached.expires > Date.now()) return cached.pubkeys
 
-  const query = (async (): Promise<string | null> => {
+    const pending = inFlight.get(key)
+    if (pending) return pending
+  }
+
+  const query = (async (): Promise<string[] | null> => {
     await acquireProbeSlot()
     try {
-      // A domain that serves a usable NIP-05 document is authoritative: a hit
-      // resolves, a miss is a definitive no. Deliberately no resolver call
-      // here — it would leak every typed recipient to our backend, and a
-      // domain that answers does not need it.
-      try {
-        const res = await fetch(
-          `https://${parts.domain}/.well-known/nostr.json?name=${encodeURIComponent(parts.localpart)}`,
-          { signal: AbortSignal.timeout(timeoutMs) },
-        )
-        if (res.ok) {
-          const json = (await res.json()) as { names?: Record<string, string> }
-          return json.names?.[parts.localpart] ?? null
+      // A local/workspace address may be held by several npubs. The backend
+      // resolver knows all of them; a NIP-05 document only knows one.
+      if (!preferResolver) {
+        // A domain that serves a usable NIP-05 document is authoritative: a hit
+        // resolves, a miss is a definitive no. Deliberately no resolver call
+        // here — it would leak every typed recipient to our backend, and a
+        // domain that answers does not need it.
+        try {
+          const res = await fetch(
+            `https://${parts.domain}/.well-known/nostr.json?name=${encodeURIComponent(parts.localpart)}`,
+            { signal: AbortSignal.timeout(timeoutMs) },
+          )
+          if (res.ok) {
+            const json = (await res.json()) as { names?: Record<string, string> }
+            const pubkey = json.names?.[parts.localpart]
+            return pubkey ? [pubkey] : null
+          }
+        } catch {
+          // Unreachable: fall through to the resolver — this is the tenant case.
         }
-      } catch {
-        // Unreachable: fall through to the resolver — this is the tenant case.
       }
       // No usable well-known. The backend resolver is the only other source,
       // and it is the one that knows workspace addresses.
-      const viaResolver = await probeResolver(address, timeoutMs)
-      return viaResolver ?? null
+      return (await probeResolver(address, timeoutMs)) ?? null
     } finally {
       releaseProbeSlot()
     }
   })()
-    .then((pubkey) => {
+    .then((pubkeys) => {
       cache.set(key, {
-        pubkey,
-        expires: Date.now() + (pubkey ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS),
+        pubkey: pubkeys?.[0] ?? null,
+        pubkeys,
+        expires: Date.now() + (pubkeys ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS),
       })
-      return pubkey
+      return pubkeys
     })
     .finally(() => inFlight.delete(key))
 
   inFlight.set(key, query)
   return query
+}
+
+/**
+ * The first holder, for callers that need one pubkey (the bridge alias, the
+ * sender-proof preview). Routing uses `probeNip05All`.
+ */
+export async function probeNip05(
+  address: string,
+  timeoutMs: number = PROBE_TIMEOUT_MS,
+): Promise<string | null> {
+  const all = await probeNip05All(address, timeoutMs)
+  return all?.[0] ?? null
 }

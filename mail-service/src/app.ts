@@ -4,7 +4,7 @@ import { accountRouter } from "./account/router.js";
 import { httpStorageClient, type StorageClient } from "./account/storage.js";
 import { makeResolver, type TxtResolver } from "./account/verify.js";
 import type { Config } from "./config.js";
-import { activeDomains, resolveAddress, resolveOnAnyDomain } from "./repo.js";
+import { activeDomains, resolveAddress, resolveAddressHolders, resolveOnAnyDomain } from "./repo.js";
 import { readiness } from "./ready.js";
 import { parseAddress, single, wellKnownNames } from "./resolve.js";
 
@@ -79,9 +79,16 @@ export function createApp(
       const parts = address ? parseAddress(address) : null;
       if (!parts) return res.status(400).json({ error: "Query parameter 'address' is required" });
 
-      const resolved = await resolveAddress(db, parts.localPart, parts.domain);
+      const resolved = await resolveAddressHolders(db, parts.localPart, parts.domain);
       if (!resolved) return res.status(404).json({ error: "Address not found" });
-      res.json({ pubkey: resolved.pubkey, address: `${resolved.localPart}@${resolved.domain}` });
+      const publicHolder = resolved.holders.find((h) => h.isPublic) ?? resolved.holders[0];
+      // `pubkey` is the NIP-05 identity; `pubkeys` is every holder. The bridge
+      // and clients use the list, older callers keep reading the single key.
+      res.json({
+        pubkey: publicHolder.pubkey,
+        pubkeys: resolved.holders.map((h) => h.pubkey),
+        address: `${resolved.localPart}@${resolved.domain}`,
+      });
     } catch (error) {
       console.error("mail-service: resolve failed:", error);
       res.status(500).json({ error: "Internal server error" });

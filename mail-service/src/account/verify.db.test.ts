@@ -159,7 +159,11 @@ suite("domain verification and onboarding (real Postgres + Redis)", () => {
     expect(row.status).toBe("active");
     expect(row.verified_at).not.toBeNull();
     // The bridge identity now resolves, and the bridge routes the domain.
-    expect(await (await fetch(`${base}/api/nip-05/resolve?address=_smtp@acme.test`)).json()).toEqual({ pubkey: BRIDGE, address: "_smtp@acme.test" });
+    expect(await (await fetch(`${base}/api/nip-05/resolve?address=_smtp@acme.test`)).json()).toEqual({
+      pubkey: BRIDGE,
+      pubkeys: [BRIDGE],
+      address: "_smtp@acme.test",
+    });
     expect(await (await fetch(`${base}/api/domains/managed`)).json()).toEqual({ domains: ["acme.test"] });
 
     if (redis) {

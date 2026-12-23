@@ -25,16 +25,21 @@ import {
   type DnsCheckReport,
 } from '@/app/lib/mail/dnsCheck'
 
-/** Seats are npub-owned; fall back to the legacy domain mirror for old servers. */
+/** Member seats are domain-scoped; fall back to the old pool/mirror for old servers. */
 function seatViewFor(domain: WorkspaceDomain): SeatView {
-  const pool = domain.seat_pool
+  const pool = domain.member_seats ?? domain.seat_pool
   const total = pool?.total ?? domain.seats_total ?? 0
   const used = pool?.used ?? domain.seats_used ?? 0
   return {
     total,
     used,
     available: pool?.available ?? Math.max(0, total - used),
-    domain_used: pool?.domain_used ?? domain.seats_used ?? 0,
+    domain_used: domain.addresses?.used ?? domain.seats_used ?? 0,
+    member_seats: pool
+      ? { total: pool.total, used: pool.used, available: pool.available }
+      : undefined,
+    addresses: domain.addresses,
+    term: domain.term,
   }
 }
 
@@ -212,10 +217,12 @@ export function DomainDetail({
     }
   }, [dns])
 
-  const domainUsed = seats.domain_used ?? domain.seats_used ?? 0
-  const steps = buildSteps({ active: status === 'active', seatsUsed: domainUsed })
-  const activeNow = status === 'active'
-  const hasSeats = seats.available > 0
+  const domainUsed = seats.addresses?.used ?? seats.domain_used ?? domain.seats_used ?? 0
+  const steps = buildSteps({ active: status === 'active', addressesUsed: domainUsed })
+  const activeNow = status === 'active' && seats.term?.active !== false
+  const hasSeats =
+    seats.available > 0 &&
+    (seats.addresses ? seats.addresses.used < seats.addresses.capacity : true)
   // The next step is gated on the mail records checking out: handing out
   // addresses before MX/SPF/DKIM/DMARC resolve correctly means mail silently
   // fails. The owner must run and pass the check first.
@@ -228,7 +235,8 @@ export function DomainDetail({
           <div className="eyebrow">Domain</div>
           <h2 className="truncate font-mono text-[14px] font-semibold">{domain.domain}</h2>
           <p className="mt-0.5 text-[11px] text-subtle">
-            {seats.available} of {seats.total} seats available across all your domains
+            {seats.available} of {seats.total} member seats available on this domain
+            {seats.addresses ? ` · addresses ${seats.addresses.used}/${seats.addresses.capacity}` : ''}
           </p>
         </div>
       </div>
@@ -346,7 +354,7 @@ export function DomainDetail({
                 className="self-start"
                 onClick={() => goToNext('participants')}
               >
-                {hasSeats ? 'Continue to billing' : 'Buy seats'}
+                {hasSeats ? 'Continue to billing' : 'Open billing'}
                 <ChevronRightIcon className="h-3.5 w-3.5" />
               </Button>
             ) : (
@@ -362,8 +370,8 @@ export function DomainDetail({
           <>
             {!hasSeats && (
               <p className="text-[11.5px] leading-relaxed text-subtle">
-                You have no seats left across your domains. Each address needs
-                one seat.
+                This domain is out of member seats or address credits. Each person
+                needs one seat; each seat includes two addresses, and packs add more.
                 {paymentsEnabled &&
                   ' Buy seats below, then return to Participants to assign addresses.'}
               </p>
@@ -377,7 +385,7 @@ export function DomainDetail({
                 // Refresh the domain list (shared pool changed) *and* the
                 // member/seat view, so the new seats are visible immediately.
                 setMembersRefresh((n) => n + 1)
-                notify(`Seats added to your shared pool for ${domain.domain}`)
+                notify(`Member seats added to ${domain.domain}`)
                 await onChanged()
               }}
             />

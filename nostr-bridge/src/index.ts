@@ -36,17 +36,6 @@ const userResolver = new UserResolver(
   config.relayCacheTtlMs,
 );
 
-const lmtpServer = createLmtpServer(userResolver);
-// smtp-server emits `error` for socket-level failures; an EventEmitter
-// `error` with no listener throws, which would take the process down with a
-// stack that names nothing useful. Log it and keep serving.
-lmtpServer.on("error", (err: Error) => {
-  console.error("nostr-bridge: LMTP server error:", err.message);
-});
-lmtpServer.listen(config.lmtpPort, () => {
-  console.log(`nostr-bridge: LMTP listening on ${config.lmtpPort}`);
-});
-
 const postfixTransport = createPostfixTransport(config.postfixHost, config.postfixPort);
 
 // Tenant-domain directory: the single source for "is this a managed domain?"
@@ -77,6 +66,23 @@ if (directory) {
       ),
     );
 }
+
+// The LMTP path asks the directory whether a recipient's domain is managed, so
+// a shared workspace address is resolved through the backend resolver (which
+// knows every holder) instead of a single-valued well-known.
+const lmtpServer = createLmtpServer(
+  userResolver,
+  (domain) => (directory ? directory.isManagedDomain(domain) : Promise.resolve(false)),
+);
+// smtp-server emits `error` for socket-level failures; an EventEmitter
+// `error` with no listener throws, which would take the process down with a
+// stack that names nothing useful. Log it and keep serving.
+lmtpServer.on("error", (err: Error) => {
+  console.error("nostr-bridge: LMTP server error:", err.message);
+});
+lmtpServer.listen(config.lmtpPort, () => {
+  console.log(`nostr-bridge: LMTP listening on ${config.lmtpPort}`);
+});
 
 // Postfix socketmap responder for tenant-domain routing (socketmap.ts). Only
 // started when a port is configured; requires the directory to answer.

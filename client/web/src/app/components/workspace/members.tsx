@@ -5,8 +5,10 @@ import { Button } from '@/app/components/ui/Button'
 import { PlusIcon } from '@/app/components/ui/icons'
 import { Field, inputClass } from '@/app/components/settings/Field'
 import {
+  addAddressHolder,
   assignMember,
   fetchMembers,
+  removeAddressHolder,
   revokeMember,
   revokeMemberAddress,
   type SeatView,
@@ -88,6 +90,40 @@ export function MembersPanel({
     }
   }
 
+  async function addHolder(address: WorkspaceMemberAddress, rawPubkey: string) {
+    const decoded = decodePubkey(rawPubkey)
+    if (!decoded) {
+      setMessage('Enter an npub (starts with npub1…) or a 64-character hex pubkey.')
+      throw new Error('invalid pubkey')
+    }
+    setBusy(true)
+    setMessage(null)
+    try {
+      await addAddressHolder(active, domain.domain, address.nip05_id, decoded)
+      await load()
+      await onChanged()
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : String(e))
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeHolder(address: WorkspaceMemberAddress, pubkey: string) {
+    setBusy(true)
+    setMessage(null)
+    try {
+      await removeAddressHolder(active, domain.domain, address.nip05_id, pubkey)
+      await load()
+      await onChanged()
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function removeMember(member: WorkspaceMember) {
     setBusy(true)
     setMessage(null)
@@ -103,26 +139,33 @@ export function MembersPanel({
     }
   }
 
-  const outOfSeats = !disabled && !!seats && seats.available <= 0
+  const memberFull = !!seats && seats.available <= 0
+  const addressFull = !!seats?.addresses && seats.addresses.used >= seats.addresses.capacity
+  const outOfSeats = !disabled && (memberFull || addressFull)
 
   return (
     <Field
       label="Members"
       hint={
         disabled
-          ? 'Verify the domain before assigning addresses.'
+          ? 'Verify the domain and start its term before assigning addresses.'
           : seats
             ? outOfSeats
-              ? `No seats left — all ${seats.total} are in use across your domains. Buy seats to add more addresses.`
-              : `${seats.available} of ${seats.total} shared seats available. ` +
-                `This domain uses ${seats.domain_used ?? 0}. Each address uses one seat.`
+              ? memberFull
+                ? `No member seats left on this domain (all ${seats.total} are used). Buy a seat to add a person.`
+                : `No address credits left on this domain (${seats.addresses?.used ?? 0} of ${seats.addresses?.capacity ?? 0} used). Remove an address or buy a pack.`
+              : `${seats.available} of ${seats.total} member seats available. ` +
+                `Addresses use ${seats.addresses?.used ?? 0} of ${seats.addresses?.capacity ?? 0}. ` +
+                'Each seat includes two addresses; a shared address uses one.'
             : undefined
       }
     >
       {outOfSeats && (
         <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-amber-700">
-          Every seat is taken across all your domains, so new addresses cannot be
-          assigned until you buy more. Use <span className="font-medium">Buy seats</span> below.
+          {memberFull
+            ? 'Every member seat on this domain is taken, so another person cannot be added until you buy a seat.'
+            : 'Every address credit on this domain is in use. Remove an address or buy an address pack before adding another.'}{' '}
+          Use <span className="font-medium">Billing</span> to add capacity.
         </p>
       )}
 
@@ -135,6 +178,8 @@ export function MembersPanel({
               domain={domain.domain}
               busy={busy}
               onRevokeAddress={(a) => void revokeAddress(a)}
+              onAddHolder={(a, p) => addHolder(a, p)}
+              onRemoveHolder={(a, p) => void removeHolder(a, p)}
               onRemove={() => void removeMember(m)}
             />
           ))}
@@ -252,7 +297,9 @@ export function AddMemberForm({
       <p className="text-[10.5px] leading-relaxed text-subtle">
         An npub is a Nostr identity in bech32 form; the hex key is the same key
         in raw form. Either works — paste whichever your Nostr client shows.
-        You can add several addresses to the same identity.
+        You can add several addresses to the same identity. Each person uses one
+        member seat; each seat includes two addresses, and an address can be
+        shared by several people.
       </p>
 
       {error && <p className="text-[11.5px] text-destructive">{error}</p>}
