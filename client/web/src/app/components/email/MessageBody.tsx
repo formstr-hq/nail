@@ -7,6 +7,7 @@ import { buildEmailFrame, hasRemoteContent } from '@/app/lib/mail/emailFrame'
 import { splitPlainLinks } from '@/app/lib/mail/plainLinks'
 import { openExternal } from '@/app/lib/openLink'
 import { Button } from '@/app/components/ui/Button'
+import { AttachmentRow } from '@/app/components/AttachmentRow'
 import { PgpSignatureBadge } from './PgpSignatureBadge'
 
 /**
@@ -161,6 +162,17 @@ export function MessageBody({ email, senderAddress }: { email: Email; senderAddr
       <div className="flex flex-col gap-3">
         <PgpSignatureBadge signature={pgp.signature} />
         {pgp.html ? renderHtmlFrame(pgp.html) : <PlainBody text={pgp.text} />}
+        {pgp.attachments.length > 0 && (
+          <div className="flex flex-col gap-1.5 pt-3">
+            <div className="eyebrow">
+              {pgp.attachments.length}{' '}
+              {pgp.attachments.length === 1 ? 'attachment' : 'attachments'}
+            </div>
+            {pgp.attachments.map((a, i) => (
+              <AttachmentRow key={`${a.filename}-${i}`} attachment={a} />
+            ))}
+          </div>
+        )}
       </div>
     )
   }

@@ -1,4 +1,4 @@
-import { simpleParser, type AddressObject, type ParsedMail } from "mailparser";
+import { simpleParser, type AddressObject, type Attachment, type ParsedMail } from "mailparser";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import { bytesToMessageString } from "./protocol/bytes.js";
 import {
@@ -49,15 +49,73 @@ function addressText(
   return Array.isArray(value) ? value.map((v) => v.text).join(", ") : value.text;
 }
 
-/** The RFC 3156 shape — see the module doc for why it must never be stripped. */
+function attachmentText(attachment: Attachment): string {
+  return typeof attachment.content === "string"
+    ? attachment.content
+    : attachment.content.toString("utf8");
+}
+
+function topLevelContentType(
+  parsed: ParsedMail,
+): { value: string; params: Record<string, string> } | null {
+  const raw = parsed.headers.get("content-type") as unknown;
+  if (!raw) return null;
+  if (typeof raw === "object" && raw !== null && "value" in raw) {
+    const record = raw as { value?: unknown; params?: Record<string, unknown> };
+    const params: Record<string, string> = {};
+    for (const [key, value] of Object.entries(record.params ?? {})) {
+      params[key.toLowerCase()] = String(value).toLowerCase();
+    }
+    return {
+      value: String(record.value ?? "").trim().toLowerCase(),
+      params,
+    };
+  }
+  if (typeof raw === "string") {
+    const [value = "", ...rest] = raw.split(";");
+    const params: Record<string, string> = {};
+    for (const part of rest) {
+      const eq = part.indexOf("=");
+      if (eq === -1) continue;
+      const key = part.slice(0, eq).trim().toLowerCase();
+      const paramValue = part
+        .slice(eq + 1)
+        .trim()
+        .replace(/^"|"$/g, "")
+        .toLowerCase();
+      params[key] = paramValue;
+    }
+    return { value: value.trim().toLowerCase(), params };
+  }
+  return null;
+}
+
+/**
+ * The RFC 3156 shape — see the module doc for why it must never be stripped.
+ *
+ * Match the structure, not merely the content: an ordinary attachment that
+ * happens to be a PGP-armored file (or a plain body carrying an inline PGP
+ * block) is not a multipart/encrypted message and its attachments can still be
+ * offloaded or stripped normally.
+ */
 export function isPgpMime(parsed: ParsedMail): boolean {
-  if (parsed.text?.includes(ARMOR_MARKER)) return true;
-  return parsed.attachments.some(
-    (a) =>
-      a.contentType.startsWith("application/pgp-encrypted") ||
-      (a.contentType === "application/octet-stream" &&
-        a.content.toString("utf8").includes(ARMOR_MARKER)),
+  const contentType = topLevelContentType(parsed);
+  if (
+    contentType?.value === "multipart/encrypted" &&
+    (contentType.params.protocol ?? "").startsWith("application/pgp-encrypted")
+  ) {
+    return true;
+  }
+
+  const hasControlPart = parsed.attachments.some((a) =>
+    a.contentType.toLowerCase().startsWith("application/pgp-encrypted"),
   );
+  const hasArmoredDataPart = parsed.attachments.some(
+    (a) =>
+      a.contentType.toLowerCase() === "application/octet-stream" &&
+      attachmentText(a).includes(ARMOR_MARKER),
+  );
+  return hasControlPart && hasArmoredDataPart;
 }
 
 /**

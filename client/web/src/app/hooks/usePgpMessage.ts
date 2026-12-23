@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useSettingsStore } from '@/app/store/settings'
-import type { Email } from '@/app/types/mail'
+import type { Attachment, Email } from '@/app/types/mail'
 import {
   isPgpMessage,
   parsePgpMessage,
@@ -12,6 +12,7 @@ import {
 import { keyForAddress, keyringKey, ownPrivateKeysFor } from '@/app/lib/pgp/keyring'
 import { getSessionPassphrase } from '@/app/lib/pgp/session'
 import { parseRfc2822 } from '@/app/lib/mail/rfc2822'
+import { splitMimeAttachments } from '@/app/lib/mail/mimeAttachments'
 
 /**
  * The PGP state of the message on screen.
@@ -34,7 +35,14 @@ import { parseRfc2822 } from '@/app/lib/mail/rfc2822'
  */
 export type PgpMessageState =
   | { kind: 'none' }
-  | { kind: 'decrypted'; text: string; html?: string; signature: SignatureState }
+  | {
+      kind: 'decrypted'
+      text: string
+      html?: string
+      /** Files carried inside a decrypted PGP/MIME entity. */
+      attachments: Attachment[]
+      signature: SignatureState
+    }
   | { kind: 'locked'; fingerprint: string; address?: string; wrongPassphrase?: boolean }
   | { kind: 'no-key' }
   | { kind: 'error'; reason: string }
@@ -296,13 +304,23 @@ function extractArmoredMessage(body: string): string {
  * source. A plain inline-PGP message (just written text) never starts with a
  * header line, so it passes through unchanged.
  */
-async function unwrapMimeEnvelope(text: string): Promise<{ text: string; html?: string }> {
-  if (!/^\s*content-type\s*:/i.test(text)) return { text }
+export async function unwrapMimeEnvelope(
+  text: string,
+): Promise<{ text: string; html?: string; attachments: Attachment[] }> {
+  if (!/^\s*content-type\s*:/i.test(text)) return { text, attachments: [] }
   try {
     const inner = await parseRfc2822(new TextEncoder().encode(text))
-    return { text: inner.text ?? text, html: inner.html ?? undefined }
+    // The decrypted entity is the original message, attachments included.
+    // Keep them so the reader can offer the file rather than silently dropping
+    // it after showing the plaintext/html parts.
+    const { inline, shared } = splitMimeAttachments(inner.attachments)
+    return {
+      text: inner.text ?? text,
+      html: inner.html ?? undefined,
+      attachments: [...inline, ...shared],
+    }
   } catch {
     // Looked MIME-shaped but didn't parse — fall back to the raw decrypted text.
-    return { text }
+    return { text, attachments: [] }
   }
 }
