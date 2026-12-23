@@ -160,6 +160,42 @@ describe("offloadAttachments", () => {
     expect(parsed.attachments[0].content.toString()).toContain(shared.shareUrl);
   });
 
+  it("offloads an ordinary PGP-armored attachment instead of treating it as PGP/MIME", async () => {
+    mockedShare.mockReset();
+    mockedShare.mockResolvedValue(shared);
+
+    const composer = new MailComposer({
+      from: "a@example.com",
+      to: "b@example.com",
+      subject: "encrypted file",
+      text: "body",
+      attachments: [
+        {
+          filename: "secret.asc",
+          content: Buffer.from(
+            "-----BEGIN PGP MESSAGE-----\n" + "a".repeat(90_000) + "\n-----END PGP MESSAGE-----",
+          ),
+          contentType: "application/pgp-encrypted",
+        },
+      ],
+    });
+    const raw: Buffer = await composer.compile().build();
+
+    const result = await offloadAttachments(raw, {
+      recipientPubkey: pin,
+      relays: [],
+      recipient: "b@example.com",
+      userServers: ["https://user.example"],
+    });
+
+    expect(result).not.toBeNull();
+    expect(mockedShare).toHaveBeenCalledTimes(1);
+    expect(mockedShare.mock.calls[0]![1]).toEqual({
+      filename: "secret.asc",
+      mimeType: "application/pgp-encrypted",
+    });
+  });
+
   it("falls back to the recipient's servers then the operator when Formstr rejects", async () => {
     mockedShare.mockReset();
     mockedShare.mockResolvedValueOnce(null).mockResolvedValueOnce(shared);

@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { simpleParser } from "mailparser";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import {
+  isPgpMime,
   stripAttachments,
   ATTACHMENT_DROP_FILENAME,
   ATTACHMENT_DROP_NOTICE,
@@ -210,7 +211,42 @@ describe("stripAttachments", () => {
       "utf8",
     );
 
+    const parsed = await simpleParser(raw);
+    expect(isPgpMime(parsed)).toBe(true);
     expect(await stripAttachments(raw)).toBeNull();
+  });
+
+  it("does not mistake an ordinary PGP-armored attachment for PGP/MIME", async () => {
+    const armor = "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----";
+    const raw = await buildRaw({
+      text: "see attached",
+      attachments: [
+        {
+          filename: "secret.asc",
+          content: Buffer.from(armor, "utf8"),
+          contentType: "application/pgp-encrypted",
+        },
+      ],
+    });
+
+    const parsed = await simpleParser(raw);
+    expect(isPgpMime(parsed)).toBe(false);
+
+    const stripped = await stripAttachments(raw);
+    expect(stripped).not.toBeNull();
+    const rebuilt = await parseBack(stripped!);
+    expect(rebuilt.attachments[0].filename).toBe(ATTACHMENT_DROP_FILENAME);
+  });
+
+  it("does not mistake an inline PGP body with an attachment for PGP/MIME", async () => {
+    const raw = await buildRaw({
+      text: "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----",
+      attachments: [{ filename: "photo.jpg", content: Buffer.alloc(100, 3) }],
+    });
+
+    const parsed = await simpleParser(raw);
+    expect(isPgpMime(parsed)).toBe(false);
+    expect(await stripAttachments(raw)).not.toBeNull();
   });
 
   it("turns an oversized attachment mail into something that fits the NIP-44 ceiling", async () => {
