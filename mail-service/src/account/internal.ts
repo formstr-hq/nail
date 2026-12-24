@@ -279,9 +279,12 @@ export function internalRouter(
   router.post("/internal/domains/:domain/term", ...pre, async (req, res) => {
     try {
       const name = normalizeDomain(req.params.domain);
-      const { order_ref, period_start, period_end, kind } = req.body ?? {};
+      const { order_ref, period_start, period_end, kind, member_seats_total } = req.body ?? {};
       if (typeof order_ref !== "string" || !order_ref) return bad(res, "order_ref is required");
       if (!isDate(period_start) || !isDate(period_end)) return bad(res, "period_start and period_end are required");
+      const requestedSeats = Number(member_seats_total);
+      const initialSeats =
+        Number.isInteger(requestedSeats) && requestedSeats > 0 ? requestedSeats : null;
 
       const domain = await domainByName(name);
       if (!domain) return res.status(404).json({ error: "Domain not registered" });
@@ -319,7 +322,9 @@ export function internalRouter(
             member_seats_total:
               thisKind === "extension"
                 ? Math.max(1, used)
-                : trx.raw("greatest(member_seats_total, 1)"),
+                : initialSeats != null
+                  ? initialSeats
+                  : trx.raw("greatest(member_seats_total, 1)"),
             updated_at: trx.fn.now(),
           });
 

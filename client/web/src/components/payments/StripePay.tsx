@@ -61,9 +61,11 @@ export default function StripePay({
   const currency =
     lockedCurrency ?? (rememberedCurrency && currencies.includes(rememberedCurrency) ? rememberedCurrency : 'usd')
   const seats = 'seats' in order ? order.seats : undefined
+  const kind = 'kind' in order ? order.kind : undefined
+  const workspaceDomain = order.product === 'workspace' ? order.domain : undefined
   const tierId = order.product === 'mail' ? order.tierId ?? tier?.id : undefined
   // The quote is kept with the inputs it was asked for, so a stale one is ignored rather than cleared.
-  const quoteKey = [currency, priceUsd, order.product, tierId, seats].join(':')
+  const quoteKey = [currency, priceUsd, order.product, tierId, seats, kind, workspaceDomain].join(':')
   const [quoteState, setQuoteState] = useState<{ key: string; quote: PaymentQuote | null; failed: boolean }>({
     key: '',
     quote: null,
@@ -93,7 +95,7 @@ export default function StripePay({
   useEffect(() => {
     if (currency === 'usd' || priceUsd == null) return
     let cancelled = false
-    fetchPaymentQuote({ product: order.product, currency, tierId, seats })
+    fetchPaymentQuote({ product: order.product, currency, tierId, seats, kind, domain: workspaceDomain })
       .then((next) => {
         if (!cancelled) setQuoteState({ key: quoteKey, quote: next, failed: false })
       })
@@ -103,7 +105,7 @@ export default function StripePay({
     return () => {
       cancelled = true
     }
-  }, [currency, priceUsd, order.product, tierId, seats, quoteKey])
+  }, [currency, priceUsd, order.product, tierId, seats, kind, workspaceDomain, quoteKey])
 
   useEffect(() => {
     let cancelled = false
@@ -127,9 +129,11 @@ export default function StripePay({
     const next =
       order.product === 'mail'
         ? await currentMailPriceUsd(order.tierId ?? tier?.id ?? '')
-        : 'seats' in order
-          ? await currentSeatTotalUsd(order.seats)
-          : null
+        : 'priceUsd' in order && order.priceUsd != null
+          ? order.priceUsd
+          : 'seats' in order
+            ? await currentSeatTotalUsd(order.seats)
+            : null
     if (next !== null) onPriceUsdChange?.(next)
     return next
   }, [order, tier?.id, onPriceUsdChange])
@@ -195,7 +199,7 @@ export default function StripePay({
         ...(order.product === 'mail'
           ? { tierId: order.tierId, nip05: order.nip05 }
           : 'seats' in order
-            ? { domain: order.domain, seats: order.seats }
+            ? { domain: order.domain, seats: order.seats, kind: order.kind }
             : {}),
         ...(mode === 'hosted' ? { returnUrl: native ? NATIVE_RETURN_URL : window.location.href } : {}),
       })

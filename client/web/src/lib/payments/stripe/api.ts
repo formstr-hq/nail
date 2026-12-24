@@ -19,6 +19,8 @@ export interface CheckoutRequest {
   nip05?: string
   domain?: string
   seats?: number
+  kind?: 'member_seat' | 'address_pack' | 'term'
+  quantity?: number
   /** Presentment currency (lowercase ISO code). Omitted means usd. */
   currency?: string
 }
@@ -80,10 +82,14 @@ export function fetchPaymentQuote(params: {
   currency: string
   tierId?: string
   seats?: number
+  kind?: 'member_seat' | 'address_pack' | 'term'
+  domain?: string
 }): Promise<PaymentQuote> {
   const query = new URLSearchParams({ product: params.product, currency: params.currency })
   if (params.tierId !== undefined) query.set('tierId', params.tierId)
   if (params.seats !== undefined) query.set('seats', String(params.seats))
+  if (params.kind !== undefined) query.set('kind', params.kind)
+  if (params.domain !== undefined) query.set('domain', params.domain)
   return request<PaymentQuote>(`/api/payments/quote?${query}`)
 }
 

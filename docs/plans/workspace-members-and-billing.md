@@ -280,9 +280,10 @@ PGP in workspaces is still being worked out, so it is not part of this plan. Two
 - Should domain registration, DNS verification, and domain deletion also be open to every owner, or stay with the registrant? This plan keeps them with the registrant.
 - Should a new owner added after the first payment pay pro rata like any other member? This plan says yes.
 
-## 10. Implementation status (2026-12-23)
+## 10. Implementation status (2026-12-24)
 
-Implemented on branch `feat/workspace-many-to-many-billing`:
+Implemented on branch `feat/workspace-many-to-many-billing` (nail) and
+`feat/workspace-member-seats-address-packs` (formstr-backend):
 
 - `mail-service`: migration 007 (many-to-many holders, one public holder,
   domain terms, member seats, address credits), domain entitlement counts,
@@ -294,25 +295,43 @@ Implemented on branch `feat/workspace-many-to-many-billing`:
   inbound mail fans out to every holder, and sender authorization accepts any
   holder.
 - `client/web`: plural NIP-05 resolution and recipient fan-out, sender checks
-  against every holder, domain entitlements in the workspace API, and holder
-  management in the Participants tab.
+  against every holder, domain entitlements in the workspace API, holder
+  management in the Participants tab, a role selector for co-owners, and the
+  member-seat, address-pack and term-renewal purchase panels.
+- `formstr-backend`: migration for workspace order kinds and periods; pro-rata
+  member-seat pricing with the one-month minimum; address-pack pricing and
+  store SKUs; term renewal; and the outbox hand-off of each kind to the matching
+  mail-service endpoint. The client contract is
+  `GET /api/workspace/pricing` plus `kind`/`quantity` on the existing invoice,
+  checkout and quote calls.
+
+The feature walkthrough is a Playwright test, not a committed video:
+
+```sh
+cd client/web
+node_modules/.bin/playwright test --config=playwright.feature.config.ts
+```
+
+It records `test-results/.../video.webm`; the directory is git-ignored. The
+recording names each feature before the action, shows the UI action, and keeps
+a proof panel of the counts and the storage-grant label. It uses scripted
+backend answers, so it does not take money or require the mail service.
 
 Not in this branch:
 
-- The two payment products in `formstr-backend`, the address-pack purchase
-  rail, and the store catalogue entries. The mail-service handoff
-  (`/internal/address-packs`, `/internal/members`, `/internal/domains/.../term`)
-  and the client display are ready; the backend must create the orders.
 - PGP key sharing for workspace addresses, as described in section 8.
-- The feature video. It is a release deliverable, not a code artifact.
 
-Checks run on 2026-12-23:
+Checks run on 2026-12-24:
 
 - `mail-service`: `tsc --noEmit` clean; 161 tests pass against a disposable
   Postgres.
 - `nostr-bridge`: `tsc --noEmit` reports only the existing `@formstr/drive-sdk`
   type errors; 206 tests pass. Two tooling tests need `pnpm`, which is not
   installed in this environment.
-- `client/web`: `tsc -b` clean; 660 tests pass with
+- `formstr-backend`: `tsc --noEmit` clean; 363 tests pass. The four failures
+  are the existing `mailer/welcome` and `mailer/storageGift` copy tests; they
+  fail the same way on the base branch.
+- `client/web`: `tsc -b` clean; 661 tests pass with
   `VITE_BRIDGE_DOMAIN=mailstr.app` (the checked-in `.env` sets the staging
   domain, which otherwise fails the existing address normalization test).
+- The feature walkthrough passes and produces the video.

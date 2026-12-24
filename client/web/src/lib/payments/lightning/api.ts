@@ -7,6 +7,7 @@ import type { Nip98Signer } from '@/lib/nip98'
 import { apiUrl } from '@/app/lib/api/config'
 import type { PayOrder } from '../types'
 import { request } from '../http'
+import { fetchWorkspacePricing } from '../seatLimits'
 
 export interface LightningInvoice {
   invoice: string
@@ -17,6 +18,8 @@ export interface LightningInvoice {
 export interface SeatInvoice extends LightningInvoice {
   seats: number
   pricePerSeatSats: number
+  kind?: 'member_seat' | 'address_pack' | 'term'
+  quantity?: number
 }
 
 /** Ask the backend for a Lightning invoice that, once paid, provisions the mailbox. */
@@ -32,8 +35,12 @@ export function createSeatInvoice(
   signer: Nip98Signer,
   domain: string,
   seats: number,
+  kind?: 'member_seat' | 'address_pack' | 'term',
 ): Promise<SeatInvoice> {
-  return request<SeatInvoice>('/api/workspace/generate-invoice', { body: { domain, seats }, signer })
+  return request<SeatInvoice>('/api/workspace/generate-invoice', {
+    body: { domain, seats, ...(kind ? { kind } : {}) },
+    signer,
+  })
 }
 
 /** WebSocket that fires { status: "paid" } once the invoice settles. */
@@ -54,7 +61,19 @@ export async function orderSats(
   tier?: MailTier | null,
 ): Promise<{ amount: number; unit: string } | null> {
   if (order.product === 'mail') return tier ? tierSats(tier) : null
+  if ('priceSats' in order && typeof order.priceSats === 'number') {
+    return { amount: order.priceSats, unit: 'sats' }
+  }
   if (!('seats' in order)) return null
+  if (order.kind === 'address_pack' || order.kind === 'term') {
+    const pricing = await fetchWorkspacePricing()
+    if (!pricing) return null
+    const unit =
+      order.kind === 'address_pack'
+        ? pricing.addressPack.priceSats
+        : pricing.memberSeat.priceSats
+    return { amount: unit * order.seats, unit: 'sats' }
+  }
   const { pricePerSeatSats } = await fetchSeatPricing()
   return { amount: pricePerSeatSats * order.seats, unit: 'sats' }
 }

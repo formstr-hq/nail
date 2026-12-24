@@ -26,7 +26,13 @@ export interface VerifyBody {
 }
 
 export type VerifyResult =
-  | { status: 'provisioned' | 'already_provisioned'; address?: string; seats?: number }
+  | {
+      status: 'provisioned' | 'already_provisioned'
+      address?: string
+      seats?: number
+      addresses?: number
+      kind?: 'member_seat' | 'address_pack'
+    }
   | { status: 'needs_attention'; reason?: string }
 
 export function verifyPurchase(signer: Nip98Signer, body: VerifyBody): Promise<VerifyResult> {
@@ -55,8 +61,21 @@ export interface SeatPack {
   google: string | null
 }
 
+export interface AddressPack {
+  packs: number
+  addresses: number
+  apple: string | null
+  google: string | null
+}
+
 /** The fixed seat packs the stores sell, with their SKU ids. */
 export async function fetchSeatPacks(): Promise<SeatPack[]> {
   const tiers = await request<Array<{ storePacks?: SeatPack[] }>>('/api/tiers/workspace')
   return tiers.flatMap((t) => t.storePacks ?? [])
+}
+
+/** The fixed address packs the stores sell. */
+export async function fetchAddressPacks(): Promise<AddressPack[]> {
+  const tiers = await request<Array<{ addressPacks?: AddressPack[] }>>('/api/tiers/workspace')
+  return tiers.flatMap((t) => t.addressPacks ?? [])
 }

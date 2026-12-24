@@ -21,6 +21,22 @@ vi.mock('@/lib/payments/seatLimits', () => ({
     maxSeats: 1000,
     seatPriceUsd: 99,
   }),
+  fetchWorkspacePricing: vi.fn().mockResolvedValue({
+    memberSeat: {
+      priceSats: 50,
+      priceUsdCents: 99,
+      termDays: 365,
+      minSeats: 1,
+      maxSeats: 1000,
+    },
+    addressPack: {
+      priceSats: 100,
+      priceUsdCents: 199,
+      addressesPerPack: 5,
+      minPacks: 1,
+      maxPacks: 1000,
+    },
+  }),
 }))
 
 const HEX = 'a'.repeat(64)
@@ -216,6 +232,47 @@ describe('SeatsPanel', () => {
     )
     expect(screen.getByText(/purchases are temporarily paused/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /buy member seats/i })).not.toBeInTheDocument()
+  })
+
+  it('shows the address pack price and the renewal control', async () => {
+    const user = userEvent.setup()
+    const domain: WorkspaceDomain = {
+      id: 1,
+      domain: 'acme.com',
+      owner_pubkey: HEX,
+      status: 'active',
+      member_seats: { total: 4, used: 2, available: 2 },
+      addresses: { used: 1, capacity: 4, included: 4, bought: 0 },
+      term: {
+        started_at: '2026-01-01T00:00:00Z',
+        expires_at: '2027-01-01T00:00:00Z',
+        active: true,
+      },
+      members_to_renew: 2,
+    }
+    render(
+      <SeatsPanel
+        active={{ signEvent: vi.fn() } as never}
+        domain={domain}
+        seatPool={{
+          total: 4,
+          used: 2,
+          available: 2,
+          member_seats: domain.member_seats,
+          addresses: domain.addresses,
+          term: domain.term,
+          members_to_renew: 2,
+        }}
+        onPurchased={async () => {}}
+      />,
+    )
+    await screen.findByText(/Adds 5 addresses/i)
+    const packInput = screen.getByLabelText('Address packs to buy')
+    await user.clear(packInput)
+    await user.type(packInput, '2')
+    expect(screen.getByText(/Adds 10 addresses/i)).toBeInTheDocument()
+    expect(screen.getByText('$3.98')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /extend one year \(2 members\)/i })).toBeInTheDocument()
   })
 })
 

@@ -224,6 +224,7 @@ export function AddMemberForm({
 }) {
   const [name, setName] = useState('')
   const [pubkey, setPubkey] = useState('')
+  const [role, setRole] = useState<'member' | 'admin' | 'owner'>('member')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -243,7 +244,7 @@ export function AddMemberForm({
         setError('Enter the address name (the part before @).')
         return
       }
-      await assignMember(active, domain, { pubkey: decoded, name: localPart })
+      await assignMember(active, domain, { pubkey: decoded, name: localPart, role })
       setPubkey('')
       setName('')
       await onAssigned()
@@ -273,6 +274,17 @@ export function AddMemberForm({
           className={inputClass}
           disabled={disabled || busy}
         />
+        <select
+          value={role}
+          onChange={(e) => setRole(e.target.value as 'member' | 'admin' | 'owner')}
+          aria-label="Role"
+          className={`${inputClass} sm:w-28`}
+          disabled={disabled || busy}
+        >
+          <option value="member">Member</option>
+          <option value="admin">Admin</option>
+          <option value="owner">Owner</option>
+        </select>
         <Button
           size="sm"
           onClick={() => void assign()}

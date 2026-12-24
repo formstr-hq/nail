@@ -423,6 +423,7 @@ export function accountRouter(
                   term: e.term,
                   member_seats: e.member_seats,
                   addresses: e.addresses,
+                  members_to_renew: e.members_to_renew,
                   seat_pool: { ...e.member_seats, domain_used: e.member_seats.used },
                 }
               : {}),

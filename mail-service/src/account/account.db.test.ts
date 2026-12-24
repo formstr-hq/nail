@@ -196,6 +196,7 @@ suite("account API (real Postgres)", () => {
           "id",
           "member_seats",
           "member_seats_total",
+          "members_to_renew",
           "owner_pubkey",
           "seat_pool",
           "seats_total",

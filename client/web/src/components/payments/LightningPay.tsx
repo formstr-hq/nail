@@ -31,7 +31,9 @@ export default function LightningPay({ order, signer, tier, onResult, onError }:
         order.product === 'mail'
           ? generateMailInvoice(signer, { pubkey: order.pubkey, nip05: order.nip05, tierId: order.tierId })
           : 'seats' in order
-            ? createSeatInvoice(signer, order.domain, order.seats)
+            ? order.kind
+              ? createSeatInvoice(signer, order.domain, order.seats, order.kind)
+              : createSeatInvoice(signer, order.domain, order.seats)
             : Promise.reject(new Error('Seat packs are only sold in the app stores'))
       request
         .then((inv) => {

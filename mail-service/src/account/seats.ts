@@ -40,6 +40,8 @@ export interface DomainEntitlements {
   term: TermView;
   member_seats: MemberSeatView;
   addresses: AddressCreditView;
+  /** Active member rows to renew, regardless of whether the term has expired. */
+  members_to_renew: number;
 }
 
 export interface DomainSeats extends MemberSeatView, DomainEntitlements {
@@ -76,6 +78,7 @@ interface DomainCountsRow {
   member_seats_total: number;
   address_pack_credits: number;
   members_used: number | string;
+  members_renewable: number | string;
   addresses_used: number | string;
 }
 
@@ -89,6 +92,9 @@ function countsQuery(db: Db) {
     "d.address_pack_credits",
     db.raw(
       "(select count(*) from workspace_members m where m.domain_id = d.id and m.status = 'active' and d.term_expires_at > now())::int as members_used",
+    ),
+    db.raw(
+      "(select count(*) from workspace_members m where m.domain_id = d.id and m.status = 'active')::int as members_renewable",
     ),
     db.raw(
       "(select count(*) from addresses a where a.domain_id = d.id and a.status = 'active')::int as addresses_used",
@@ -110,6 +116,7 @@ function entitlementsOf(row: DomainCountsRow): DomainEntitlements {
       included,
       bought,
     },
+    members_to_renew: n(row.members_renewable),
   };
 }
 

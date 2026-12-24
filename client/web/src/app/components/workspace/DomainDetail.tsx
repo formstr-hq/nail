@@ -40,6 +40,7 @@ function seatViewFor(domain: WorkspaceDomain): SeatView {
       : undefined,
     addresses: domain.addresses,
     term: domain.term,
+    members_to_renew: domain.members_to_renew,
   }
 }
 
@@ -385,7 +386,7 @@ export function DomainDetail({
                 // Refresh the domain list (shared pool changed) *and* the
                 // member/seat view, so the new seats are visible immediately.
                 setMembersRefresh((n) => n + 1)
-                notify(`Member seats added to ${domain.domain}`)
+                notify(`Workspace updated for ${domain.domain}`)
                 await onChanged()
               }}
             />

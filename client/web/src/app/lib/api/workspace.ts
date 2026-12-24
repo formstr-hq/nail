@@ -76,6 +76,8 @@ export interface WorkspaceDomain {
   member_seats?: MemberSeatView
   /** Address credits on this domain. Shared addresses use one credit. */
   addresses?: AddressCreditView
+  /** Active member rows to renew, even when the term has expired. */
+  members_to_renew?: number
   /** Legacy alias for `member_seats`, kept for older clients. */
   seat_pool?: SeatView
   created_at?: string
@@ -128,6 +130,8 @@ export interface SeatView {
   addresses?: AddressCreditView
   /** Present on the members response. */
   term?: DomainTerm
+  /** Active member rows to renew, even after the term has expired. */
+  members_to_renew?: number
 }
 
 /** One domain in the workspace seat summary. */
@@ -139,6 +143,7 @@ export interface WorkspaceSeatDomain {
   member_seats: MemberSeatView
   addresses: AddressCreditView
   term: DomainTerm
+  members_to_renew: number
 }
 
 /** Domain-scoped seat and credit summary across the owner's domains. */
@@ -331,7 +336,7 @@ export function fetchMembers(
 export function assignMember(
   active: ActiveSigner,
   domain: string,
-  params: { pubkey: string; name: string; role?: 'member' | 'admin' },
+  params: { pubkey: string; name: string; role?: 'member' | 'admin' | 'owner' },
 ): Promise<{ address: string; seats: SeatView }> {
   return authed(active, `/api/domains/${encodeURIComponent(domain)}/members`, {
     method: 'POST',

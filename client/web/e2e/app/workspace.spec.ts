@@ -321,8 +321,8 @@ test('workspace setup: add → DNS → verify → assign addresses', async ({ pa
   await expect(page.getByText('contact@acme.com')).toBeVisible()
 
   // With every seat in use, Participants points the owner at Billing through
-  // the "Buy seats" button; clicking it opens the Billing tab.
-  await page.getByRole('button', { name: /buy seats/i }).click()
+  // the "Open billing" button; clicking it opens the Billing tab.
+  await page.getByRole('button', { name: /open billing/i }).click()
   await expect(page.getByRole('tab', { name: /billing/i })).toHaveAttribute(
     'aria-selected',
     'true',
