@@ -309,7 +309,8 @@ The feature walkthrough is a Playwright test, not a committed video:
 
 ```sh
 cd client/web
-node_modules/.bin/playwright test --config=playwright.feature.config.ts
+npm run video
+# or: node_modules/.bin/playwright test --config=playwright.feature.config.ts
 ```
 
 It records `test-results/.../video.webm`; the directory is git-ignored. The
