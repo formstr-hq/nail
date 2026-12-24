@@ -396,6 +396,7 @@ async function proof(page: Page, lines: string[]) {
     }
     el.textContent = lines.join('\n')
   }, lines)
+  await page.waitForTimeout(2000)
 }
 
 async function openWorkspace(page: Page) {
