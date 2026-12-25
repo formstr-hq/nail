@@ -49,18 +49,13 @@ export function ComposerHeader({
         <XIcon className="h-4 w-4" />
       </IconButton>
       {send && (
-        <button
-          type="button"
+        <IconButton
+          title={send.sending ? 'Sending…' : 'Send'}
           onClick={send.onSend}
           disabled={!send.canSend}
-          aria-label={send.sending ? 'Sending…' : 'Send'}
-          title={send.sending ? 'Sending…' : 'Send'}
-          // A 40px target, larger than the other header icons: it is the
-          // primary action and the one thumbed most on a phone.
-          className="ml-1 inline-flex h-10 w-10 flex-none items-center justify-center rounded-full text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <SendIcon className={`h-5 w-5 ${send.sending ? 'animate-pulse' : ''}`} />
-        </button>
+          <SendIcon className={`h-4 w-4 ${send.sending ? 'animate-pulse' : ''}`} />
+        </IconButton>
       )}
     </div>
   )
