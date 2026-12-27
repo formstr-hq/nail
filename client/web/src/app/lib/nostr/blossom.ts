@@ -84,7 +84,6 @@ export async function publishBlossomServers(
   servers: string[],
   pubkey: string,
   active: ActiveSigner,
-  options: { includeDefault?: boolean } = {},
 ): Promise<void> {
   const clean = [...new Set(servers.map((s) => s.trim()).filter(Boolean))]
   if (!clean.length) throw new Error('Add at least one attachment server')
@@ -99,10 +98,9 @@ export async function publishBlossomServers(
   )
 
   const dmRelays = await fetchDmRelays(pubkey).catch(() => DEFAULT_RELAYS)
-  const targets = [...new Set([
-    ...dmRelays,
-    ...(options.includeDefault === false ? [] : DEFAULT_RELAYS),
-  ])]
+  // Always broadcast to the defaults too, like the mail-server list, so the
+  // bridge and other clients can find it.
+  const targets = [...new Set([...dmRelays, ...DEFAULT_RELAYS])]
   const outcomes = await getLocalRelay().publish(event, { relays: targets })
   const accepted = outcomes.filter((o) => o.status === 'accepted')
 

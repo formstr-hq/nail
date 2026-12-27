@@ -167,18 +167,14 @@ export function SettingsModal({
         initialRelaysRef.current !== null &&
         !sameRelayList(effectiveRelays, initialRelaysRef.current)
       if (relaysChanged) {
-        await publishDmRelays(effectiveRelays, account.pubkey, active, {
-          includeDefault: relayDefaultOn,
-        })
+        await publishDmRelays(effectiveRelays, account.pubkey, active)
         initialRelaysRef.current = effectiveRelays
       }
       const blossomsChanged =
         initialBlossomsRef.current !== null &&
         !sameRelayList(effectiveBlossoms, initialBlossomsRef.current)
       if (blossomsChanged) {
-        await publishBlossomServers(effectiveBlossoms, account.pubkey, active, {
-          includeDefault: blossomDefaultOn,
-        })
+        await publishBlossomServers(effectiveBlossoms, account.pubkey, active)
         initialBlossomsRef.current = effectiveBlossoms
       }
       await save(

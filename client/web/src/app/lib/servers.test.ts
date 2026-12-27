@@ -74,8 +74,12 @@ describe('resolveServerChoice', () => {
   })
 
   it('defaults to on without a list unless turned off', () => {
-    const none = { servers: [FORMSTR], hasList: false }
-    expect(resolveServerChoice(none, FORMSTR, undefined).current).toEqual([FORMSTR])
+    const none = { servers: [FORMSTR, 'wss://fallback.example'], hasList: false }
+    expect(resolveServerChoice(none, FORMSTR, undefined)).toEqual({
+      defaultOn: true,
+      extras: [],
+      current: [FORMSTR],
+    })
     expect(resolveServerChoice(none, FORMSTR, false).current).toEqual([])
   })
 })

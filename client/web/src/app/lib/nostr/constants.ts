@@ -24,20 +24,40 @@ export const KIND_MAIL_META = 34578
 
 export const LABEL_NAMESPACE = 'mail'
 
-// The recommended default servers. Formstr's own servers are on by default for
-// everyone; users can turn them off (which is stored in encrypted settings) or
-// add their own servers.
+// Relays the app looks things up on, and falls back to when an account has no
+// list of its own. Several, because this is where other people's mail-server
+// lists are found: with one relay, a list stored anywhere else is invisible and
+// mail to its owner goes to the wrong place. Formstr's relay must stay first
+// (see FORMSTR_RELAY_URL).
 //
 // VITE_DEFAULT_RELAYS / VITE_DEFAULT_BLOSSOM_SERVERS let the e2e suite point
 // the whole app at local mocks instead of the public network.
 const DEFAULT_RELAYS_RAW: string =
   (import.meta.env.VITE_DEFAULT_RELAYS as string | undefined) ??
-  'wss://relay.formstr.app'
+  'wss://relay.formstr.app,wss://nos.lol,wss://relay.primal.net,wss://relay.snort.social'
 
 export const DEFAULT_RELAYS: string[] = DEFAULT_RELAYS_RAW.split(',')
   .map((r) => r.trim())
   .filter(Boolean)
 
+// A relay we always send to and read from, no matter what the account's own
+// NIP-17 (10050) / NIP-65 (10002) lists say. Per-recipient resolution still
+// runs; this is unioned into the result so mail is also published here and the
+// kind-1059 stream also reads from here.
+//
+// Disabled when VITE_DEFAULT_RELAYS is set — the e2e suite points the whole
+// app at a single local mock relay and must stay isolated from the public
+// network.
+export const HARDCODED_RELAY = 'wss://relay.primal.net'
+const RELAY_OVERRIDE_ACTIVE = Boolean(import.meta.env.VITE_DEFAULT_RELAYS)
+
+export function withHardcodedRelay(relays: string[]): string[] {
+  if (RELAY_OVERRIDE_ACTIVE) return relays
+  return [...new Set([...relays, HARDCODED_RELAY])]
+}
+
+// The one mail server recommended to users: what the "Formstr" toggle means and
+// what a new account's list contains. The other defaults are never put in a list.
 export const FORMSTR_RELAY_URL = DEFAULT_RELAYS[0] ?? 'wss://relay.formstr.app'
 
 const DEFAULT_BLOSSOM_RAW: string =

@@ -216,15 +216,11 @@ export function OnboardingModal({
       // lists are already stored. Publishing them again only churns the
       // replaceable events.
       if (!sameRelayList(effectiveRelays, initialRelaysRef.current)) {
-        await publishDmRelays(effectiveRelays, account.pubkey, active, {
-          includeDefault: relayDefaultOn,
-        })
+        await publishDmRelays(effectiveRelays, account.pubkey, active)
         initialRelaysRef.current = effectiveRelays
       }
       if (!sameRelayList(effectiveBlossoms, initialBlossomsRef.current)) {
-        await publishBlossomServers(effectiveBlossoms, account.pubkey, active, {
-          includeDefault: blossomDefaultOn,
-        })
+        await publishBlossomServers(effectiveBlossoms, account.pubkey, active)
         initialBlossomsRef.current = effectiveBlossoms
       }
       // Stamping onboardedAt flips the gate in App and unmounts this screen.

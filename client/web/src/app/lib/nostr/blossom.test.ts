@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { Event } from 'nostr-tools'
-import { DEFAULT_BLOSSOM_SERVERS, KIND_BLOSSOM_SERVERS } from './constants'
+import { DEFAULT_BLOSSOM_SERVERS, DEFAULT_RELAYS, KIND_BLOSSOM_SERVERS } from './constants'
 
 const queryLocal = vi.fn<(...a: unknown[]) => Promise<Event[]>>()
 const publish = vi.fn<(...a: unknown[]) => Promise<{ status: string; relay: string; message?: string }[]>>()
@@ -121,12 +121,10 @@ describe('publishBlossomServers', () => {
     ).rejects.toThrow(/nope/)
   })
 
-  it('does not broadcast to the default relay when includeDefault is false', async () => {
+  it('also broadcasts to the default relays so others can find the list', async () => {
     publish.mockResolvedValue([{ status: 'accepted', relay: 'wss://dm.example' }])
-    await publishBlossomServers(['https://one.example'], PUBKEY, active, {
-      includeDefault: false,
-    })
+    await publishBlossomServers(['https://one.example'], PUBKEY, active)
     const opts = publish.mock.calls[0][1] as { relays: string[] }
-    expect(opts.relays).toEqual(['wss://dm.example'])
+    expect(opts.relays).toEqual(['wss://dm.example', ...DEFAULT_RELAYS])
   })
 })

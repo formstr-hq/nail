@@ -101,14 +101,19 @@ export function splitServerList(
  *
  * A published list is the single source of truth: mail is routed by it, so the
  * Formstr toggle must say what the list says. The synced preference (absent
- * means on) only decides when there is no list yet.
+ * means on) only decides when there is no list yet. Without a list, `servers`
+ * holds the app's lookup fallbacks, which the user never chose, so they are not
+ * shown as extras (saving would publish them as the user's own).
  */
 export function resolveServerChoice(
   list: { servers: readonly string[]; hasList: boolean },
   defaultServer: string,
   preference: boolean | undefined,
 ): { defaultOn: boolean; extras: string[]; current: string[] } {
-  const { includesDefault, extras } = splitServerList(list.servers, defaultServer)
+  const { includesDefault, extras } = splitServerList(
+    list.hasList ? list.servers : [],
+    defaultServer,
+  )
   const defaultOn = list.hasList ? includesDefault : preference !== false
   return { defaultOn, extras, current: effectiveServers(defaultOn, defaultServer, extras) }
 }
