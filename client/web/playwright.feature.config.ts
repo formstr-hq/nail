@@ -17,8 +17,10 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:5179',
     trace: 'off',
-    video: 'on',
-    viewport: { width: 1280, height: 800 },
+    actionTimeout: 15_000,
+    video: { mode: 'on', size: { width: 1920, height: 1080 } },
+    viewport: { width: 1920, height: 1080 },
+    deviceScaleFactor: 1,
   },
   webServer: [
     {
@@ -37,5 +39,14 @@ export default defineConfig({
       timeout: 120_000,
     },
   ],
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1920, height: 1080 },
+        deviceScaleFactor: 1,
+      },
+    },
+  ],
 })
