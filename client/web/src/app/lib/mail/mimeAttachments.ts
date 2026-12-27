@@ -2,9 +2,7 @@ import type { Attachment } from '@/app/types/mail'
 import { ATTACHMENT_LINKS_START } from '@protocol'
 import {
   ATTACHMENTS_TXT_FILENAME,
-  ENCRYPTED_ATTACHMENTS_FILENAME,
   parseAttachmentsTxt,
-  parseEncryptedAttachmentsMd,
 } from './attachmentLinks'
 
 /** The shape postal-mime hands back; imported structurally to avoid a dep. */
@@ -45,14 +43,6 @@ export function splitMimeAttachments(
   parsed: ParsedMimeAttachment[] | undefined,
 ): { inline: Attachment[]; shared: Attachment[] } {
   const atts = parsed ?? []
-  const mdFile = atts.find(
-    (a) => (a.filename ?? '').toLowerCase() === ENCRYPTED_ATTACHMENTS_FILENAME,
-  )
-  const mdLinks = mdFile ? parseEncryptedAttachmentsMd(mdFile.content) : []
-  // Without a usable link it is just a file with that name: show it as one.
-  if (mdLinks.length) {
-    return { inline: inlineAttachments(atts.filter((a) => a !== mdFile)), shared: mdLinks }
-  }
   const linkFile = atts.find((a) => {
     if ((a.filename ?? '').toLowerCase() === ATTACHMENTS_TXT_FILENAME.toLowerCase()) {
       return true

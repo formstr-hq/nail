@@ -6,7 +6,7 @@ import { nip19 } from 'nostr-tools'
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
 import { keySigner, unwrapAndVerify } from '@protocol'
 import type { Event } from 'nostr-tools'
-import { buildRfc2822, parseRfc2822 } from './rfc2822'
+import { parseRfc2822 } from './rfc2822'
 
 const uploadMocks = vi.hoisted(() => ({
   uploadMailAttachments: vi.fn(),
@@ -25,7 +25,7 @@ vi.mock('@/app/lib/nostr/localRelay', () => ({
 import { buildWraps } from './send'
 import { generateKeySet, decryptMessage, parsePgpMessage } from '@/app/lib/pgp/openpgp'
 import { addToKeyring } from '@/app/lib/pgp/keyring'
-import { splitMimeAttachments } from './mimeAttachments'
+import { htmlWithLinks } from './attachmentShare'
 import { decodeShareLink, decryptWithKeys, deriveBlobKey } from '@formstr/drive-sdk'
 
 const BRIDGE_SK = generateSecretKey()
@@ -75,32 +75,6 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-describe('buildRfc2822 attachments', () => {
-  it('encodes attachments as base64 MIME parts and round-trips through the parser', async () => {
-    const raw = buildRfc2822({
-      from: { address: 'alice@mailstr.app' },
-      to: [{ address: 'b@example.org' }],
-      subject: 'files',
-      body: 'see attached',
-      attachments: [
-        { filename: 'report.txt', contentType: 'text/plain', data: new TextEncoder().encode('hello') },
-      ],
-    })
-    const parsed = await parseRfc2822(new TextEncoder().encode(raw))
-    expect(parsed.attachments).toHaveLength(1)
-    expect(parsed.attachments[0].filename).toBe('report.txt')
-    const content = parsed.attachments[0].content
-    const bytes =
-      typeof content === 'string'
-        ? new TextEncoder().encode(content)
-        : content instanceof Uint8Array
-          ? content
-          : new Uint8Array(content as ArrayBuffer)
-    expect(new TextDecoder().decode(bytes)).toBe('hello')
-    expect(parsed.text?.trim()).toContain('see attached')
-  })
-})
-
 describe('send with attachments', () => {
   const base = {
     from: { address: 'alice@mailstr.app' },
@@ -139,7 +113,7 @@ describe('send with attachments', () => {
     expect((await unwrap(self, ALICE_SK)).tags).toContainEqual(IMETA)
   })
 
-  it('gives external recipients links in the body and in encrypted_attachments.md', async () => {
+  it('gives external recipients links in the body and no attached file', async () => {
     const { wraps, errors } = await buildWraps({ ...base, to: ['b@example.org'] })
     expect(errors).toEqual([])
     expect(uploadMocks.uploadMailAttachments).toHaveBeenCalledTimes(1)
@@ -149,17 +123,12 @@ describe('send with attachments', () => {
     expect(rumor.tags.some((t) => t[0] === 'imeta')).toBe(false)
 
     const parsed = await parseRfc2822(new TextEncoder().encode(rumor.content))
-    expect(parsed.attachments).toHaveLength(1)
-    expect(parsed.attachments[0].filename).toBe('encrypted_attachments.md')
-    expect(parsed.attachments[0].mimeType).toBe('text/markdown')
+    expect(parsed.attachments).toEqual([])
+    expect(parsed.text).toContain('report.pdf (3 B)')
+    const url = /https:\/\/drive\.formstr\.app\/#shared=\S+/.exec(parsed.text!)![0]
 
-    // A Mailstr reader turns the file back into a normal attachment chip.
-    const { inline, shared } = splitMimeAttachments(parsed.attachments)
-    expect(inline).toEqual([])
-    expect(shared).toHaveLength(1)
-    expect(shared[0].filename).toBe('report.pdf')
     // The link's key opens the published share event, which points at the blob.
-    const link = decodeShareLink(shared[0].shareUrl!)!
+    const link = decodeShareLink(url)!
     const [event] = relayMocks.publish.mock.calls[0] as [Event]
     expect(event.pubkey).not.toBe(ALICE_PK)
     expect(decryptWithKeys(event.content, deriveBlobKey(link.k))).toMatchObject({
@@ -168,8 +137,6 @@ describe('send with attachments', () => {
       blobHash: UPLOADED.blobHash,
       encryptionKey: UPLOADED.encryptionKey,
     })
-    expect(parsed.text).toContain('report.pdf (3 B)')
-    expect(parsed.text).toContain(shared[0].shareUrl!)
 
     // The Sent copy keeps the imeta tag and threads with the external copy.
     const self = wraps.find((w) => w.tags.some((t) => t[0] === 'p' && t[1] === ALICE_PK))!
@@ -244,6 +211,14 @@ describe('send with attachments', () => {
     expect(links[1].textContent).toBe('report.pdf')
     expect(decodeShareLink(links[1].getAttribute('href')!)).not.toBeNull()
     expect(parsed.text).toContain(links[1].getAttribute('href')!)
+  })
+
+  it('adds the links inside a complete HTML document', () => {
+    const html = htmlWithLinks('<html><body><p>Hi</p></body></html>', [
+      { filename: '<i>.pdf', size: 3, url: 'https://drive.formstr.app/#shared=x&k=y' },
+    ])
+    expect(html).toMatch(/^<html><body><p>Hi<\/p>[\s\S]*<\/table>\n<\/body><\/html>$/)
+    expect(html).toContain('&lt;i&gt;.pdf')
   })
 
   describe('with PGP', () => {

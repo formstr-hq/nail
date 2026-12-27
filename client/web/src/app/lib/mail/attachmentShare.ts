@@ -1,7 +1,6 @@
 import { getLocalRelay } from '@/app/lib/nostr/localRelay'
 import { fetchDmRelays } from '@/app/lib/nostr/relays'
 import { formatSize } from './attachments'
-import { ENCRYPTED_ATTACHMENTS_FILENAME } from './attachmentLinks'
 import { splitPlainLinks } from './plainLinks'
 import type { UploadedAttachment } from './attachmentUpload'
 
@@ -10,14 +9,11 @@ import type { UploadedAttachment } from './attachmentUpload'
  *
  * An ordinary mail client cannot read `imeta` tags or decrypt a Blossom blob,
  * and inlining the file would blow the single-wrap size limit. So external
- * recipients get a Formstr Drive share link per file, in the body and in a
- * small Markdown attachment whose name says why the file is not simply attached.
+ * recipients get a Formstr Drive share link per file at the end of the body.
  *
  * The link is a bearer token: whoever holds it can open the file, just as
  * whoever holds an ordinary email can open its attachments.
  */
-export { ENCRYPTED_ATTACHMENTS_FILENAME }
-
 const DRIVE_SHARE_BASE_URL = 'https://drive.formstr.app/'
 
 export interface SharedAttachment {
@@ -101,30 +97,7 @@ export async function shareAttachments(
 
 const INTRO = 'Encrypted attachments. Open a link to download the file:'
 
-/**
- * Contents of `encrypted_attachments.md`. Plain enough to read as raw text,
- * since many mail clients do not render Markdown. Mailstr readers turn the
- * links back into attachment chips (`parseEncryptedAttachmentsMd`).
- */
-export function encryptedAttachmentsMarkdown(files: readonly SharedAttachment[]): string {
-  const items = files.map(
-    (f) => `- [${f.filename.replace(/[\\[\]]/g, '\\$&')}](${f.url}) (${formatSize(f.size)})`,
-  )
-  return [
-    '# Encrypted attachments',
-    '',
-    'The files sent with this email are encrypted by Mailstr, so they are linked here instead of being attached directly.',
-    '',
-    ...items,
-    '',
-    'Open a link in your browser to decrypt and download the file. No account is needed.',
-    '',
-    '**Anyone with a link can open its file, so share it with care.**',
-    '',
-  ].join('\n')
-}
-
-/** The same links as clickable lines at the end of the message body. */
+/** The plain-text body with the links as lines at the end. */
 export function bodyWithLinks(body: string, files: readonly SharedAttachment[]): string {
   const lines = files.map((f) => `${f.filename} (${formatSize(f.size)}):\n${f.url}`)
   return `${body.trimEnd()}\n\n${INTRO}\n\n${lines.join('\n\n')}\n`
@@ -161,8 +134,7 @@ export function htmlWithLinks(html: string, files: readonly SharedAttachment[]):
       `<p style="margin:0 0 8px"><a href="${escapeHtml(f.url)}"><b>${escapeHtml(f.filename)}</b></a> ` +
       `(${formatSize(f.size)})</p>`,
   )
-  return [
-    html,
+  const box = [
     '<br>',
     '<table role="presentation" cellpadding="12" cellspacing="0" style="border:1px solid #cccccc"><tr><td>',
     '<p style="margin:0 0 8px"><b>Encrypted attachments</b></p>',
@@ -172,4 +144,7 @@ export function htmlWithLinks(html: string, files: readonly SharedAttachment[]):
       'and anyone with a link can open its file.</p>',
     '</td></tr></table>',
   ].join('\n')
+  // Inside the document when the message is a complete one, else at the end.
+  const end = html.toLowerCase().lastIndexOf('</body>')
+  return end === -1 ? `${html}\n${box}` : `${html.slice(0, end)}${box}\n${html.slice(end)}`
 }

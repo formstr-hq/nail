@@ -25,8 +25,6 @@ import {
 } from './attachmentUpload'
 import {
   bodyWithLinks,
-  encryptedAttachmentsMarkdown,
-  ENCRYPTED_ATTACHMENTS_FILENAME,
   htmlWithLinks,
   plainTextToHtml,
   shareAttachments,
@@ -488,13 +486,6 @@ export async function buildWraps(
               ...rfcParams,
               body: linkedBody,
               bodyHtml: htmlWithLinks(params.bodyHtml ?? plainTextToHtml(params.body), shared),
-              attachments: [
-                {
-                  filename: ENCRYPTED_ATTACHMENTS_FILENAME,
-                  contentType: 'text/markdown; charset=UTF-8',
-                  data: new TextEncoder().encode(encryptedAttachmentsMarkdown(shared)),
-                },
-              ],
             }),
           ),
         )

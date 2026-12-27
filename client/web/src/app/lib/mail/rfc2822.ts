@@ -1,12 +1,6 @@
 import type { MailAddress } from '@/app/types/mail'
 import { BRIDGE_DOMAIN } from '@/app/lib/nostr/constants'
 
-export interface Rfc2822Attachment {
-  filename: string
-  contentType: string
-  data: Uint8Array
-}
-
 function bytesToBase64(data: Uint8Array): string {
   let binary = ''
   const chunk = 0x8000
@@ -20,10 +14,6 @@ function foldBase64(base64: string): string[] {
   const lines: string[] = []
   for (let i = 0; i < base64.length; i += 76) lines.push(base64.slice(i, i + 76))
   return lines
-}
-
-function safeMimeFilename(filename: string): string {
-  return (filename || 'attachment').replace(/["\\\r\n]/g, '_')
 }
 
 function appendTextBody(lines: string[], body: string, bodyHtml?: string) {
@@ -60,7 +50,6 @@ export function buildRfc2822({
   inReplyTo,
   references,
   messageId,
-  attachments,
 }: {
   from: MailAddress
   to: MailAddress[]
@@ -71,8 +60,6 @@ export function buildRfc2822({
   inReplyTo?: string
   references?: string[]
   messageId?: string
-  /** Inline attachments (used on the SMTP leg for external recipients). */
-  attachments?: readonly Rfc2822Attachment[]
 }): string {
   const id = messageId ?? `<${crypto.randomUUID()}@${BRIDGE_DOMAIN}>`
   const date = new Date().toUTCString()
@@ -94,26 +81,7 @@ export function buildRfc2822({
   lines.push(`Subject: ${subject}`)
   lines.push('MIME-Version: 1.0')
 
-  if (attachments?.length) {
-    const mixedBoundary = `----=_Mixed_${crypto.randomUUID().replace(/-/g, '')}`
-    lines.push(`Content-Type: multipart/mixed; boundary="${mixedBoundary}"`)
-    lines.push('')
-    lines.push(`--${mixedBoundary}`)
-    appendTextBody(lines, body, bodyHtml)
-    for (const attachment of attachments) {
-      const filename = safeMimeFilename(attachment.filename)
-      const contentType = attachment.contentType || 'application/octet-stream'
-      lines.push(`--${mixedBoundary}`)
-      lines.push(`Content-Type: ${contentType}; name="${filename}"`)
-      lines.push(`Content-Disposition: attachment; filename="${filename}"`)
-      lines.push('Content-Transfer-Encoding: base64')
-      lines.push('')
-      lines.push(...foldBase64(bytesToBase64(attachment.data)))
-    }
-    lines.push(`--${mixedBoundary}--`)
-  } else {
-    appendTextBody(lines, body, bodyHtml)
-  }
+  appendTextBody(lines, body, bodyHtml)
 
   return lines.join('\r\n')
 }
