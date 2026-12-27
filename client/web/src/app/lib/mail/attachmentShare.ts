@@ -167,12 +167,13 @@ export function htmlWithLinks(html: string, files: readonly SharedAttachment[]):
   const table = 'table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
   const items = files.map(
     (f) =>
-      '<tr><td style="padding:0 20px 8px">' +
-      `<${table} bgcolor="#f4f4f3" style="border-radius:8px"><tr><td style="padding:12px 14px">` +
-      `<a href="${escapeHtml(f.url)}" style="display:block;color:#0b0b0c;text-decoration:none;word-break:break-word">` +
-      `<b>${escapeHtml(f.filename)}</b><br>` +
-      `<span style="font-size:13px;color:#66645f">${formatSize(f.size)} &middot; ` +
-      '<span style="color:#c62a2f;text-decoration:underline">Open to download</span></span></a>' +
+      '<tr><td style="padding:0 20px 10px">' +
+      `<${table} bgcolor="#f4f4f3" style="border:1px solid #c9c7c2;border-radius:8px"><tr><td style="padding:2px">` +
+      // The padding is on the link, so the whole card is clickable.
+      `<a href="${escapeHtml(f.url)}" style="display:block;padding:11px 14px;color:#0b0b0c;text-decoration:none;word-break:break-word">` +
+      '<span style="float:right;padding-left:12px;font-size:26px;line-height:40px;color:#c62a2f">&rsaquo;</span>' +
+      `<b style="color:#c62a2f;text-decoration:underline">${escapeHtml(f.filename)}</b><br>` +
+      `<span style="font-size:13px;color:#66645f">${formatSize(f.size)}</span></a>` +
       '</td></tr></table></td></tr>',
   )
   const box = [
