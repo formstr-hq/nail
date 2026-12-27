@@ -4,17 +4,23 @@ import {
   chromium,
   webkit,
   type BrowserContext,
+  type BrowserContextOptions,
   type Page,
 } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { Event } from 'nostr-tools'
+import * as nip44 from 'nostr-tools/nip44'
 import { getPublicKey } from 'nostr-tools/pure'
 import { hexToBytes } from 'nostr-tools/utils'
+import PostalMime from 'postal-mime'
 import { createAccount, completeOnboarding } from './helpers'
 
 const BLOSSOM_ORIGIN = 'https://blossom.formstr.app'
-const BRIDGE_PK = getPublicKey(hexToBytes('11'.repeat(32)))
+const BRIDGE_SK = hexToBytes('11'.repeat(32))
+const BRIDGE_PK = getPublicKey(BRIDGE_SK)
+const RELAY_URL = 'ws://localhost:4699'
 const ALIAS_SENDER = 'alice@mailstr.app'
 const ALIAS_RECIPIENT = 'bob@mailstr.app'
 const RECORD_MEDIA = process.env.RECORD_MEDIA === '1'
@@ -163,6 +169,31 @@ async function shot(page: Page, name: string) {
 
 async function pause(page: Page, ms: number) {
   if (RECORD_MEDIA) await page.waitForTimeout(ms)
+}
+
+/** The mail this sender addressed to the bridge, opened as the bridge would. */
+async function readBridgeMail(senderPubkey: string): Promise<{ content: string; tags: string[][] } | null> {
+  const wraps = await new Promise<Event[]>((resolve, reject) => {
+    const events: Event[] = []
+    const ws = new WebSocket(RELAY_URL)
+    ws.onopen = () => ws.send(JSON.stringify(['REQ', 'bridge', { kinds: [1059], '#p': [BRIDGE_PK] }]))
+    ws.onerror = () => reject(new Error('mock relay unreachable'))
+    ws.onmessage = (message) => {
+      const [type, , event] = JSON.parse(String(message.data))
+      if (type === 'EVENT') events.push(event)
+      if (type === 'EOSE') {
+        ws.close()
+        resolve(events)
+      }
+    }
+  })
+  const open = (event: { pubkey: string; content: string }) =>
+    JSON.parse(nip44.decrypt(event.content, nip44.getConversationKey(BRIDGE_SK, event.pubkey)))
+  for (const wrap of wraps) {
+    const seal = open(wrap)
+    if (seal.pubkey === senderPubkey) return open(seal)
+  }
+  return null
 }
 
 test.describe('server choices and attachments', () => {
@@ -382,6 +413,135 @@ test.describe('server choices and attachments', () => {
       }
       await senderBrowser.close()
       await recipientBrowser.close()
+    }
+  })
+
+  test('an external recipient gets an email with a working download link', async () => {
+    // Recording opens the link in the real Formstr Drive; CI stays hermetic.
+    test.setTimeout(RECORD_MEDIA ? 120_000 : 45_000)
+    const blossom: BlossomState = { files: new Map(), uploads: [], downloads: [] }
+    const videoDir = path.join(MEDIA_DIR, 'videos')
+    if (RECORD_MEDIA) fs.mkdirSync(videoDir, { recursive: true })
+    const browser = await chromium.launch()
+    const newContext = (options: BrowserContextOptions = {}) =>
+      browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        acceptDownloads: true,
+        ...options,
+        ...(RECORD_MEDIA
+          ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 800 } } }
+          : {}),
+      })
+    const senderContext = await newContext()
+    const page = await senderContext.newPage()
+    let sender: string | undefined
+    await mockBlossom(senderContext, blossom, RECORD_MEDIA ? { uploadMs: 2500 } : {})
+    await stubNip05AndOwned(senderContext, ALIAS_SENDER, (name) =>
+      name === '_smtp' ? BRIDGE_PK : name === 'alice' ? sender : undefined,
+    )
+
+    try {
+      await page.goto('/mails')
+      await createAccount(page)
+      await completeOnboarding(page)
+      sender = await readActivePubkey(page)
+
+      await page.getByRole('button', { name: /^write$/i }).click()
+      await page
+        .getByPlaceholder('npub, name@domain, or an email address')
+        .fill('bob@example.com')
+      await page.getByPlaceholder('What is this about?').fill('Quarterly report')
+      await page
+        .getByPlaceholder('Write your message')
+        .fill('Hi Bob,\n\nPlease find the quarterly report attached.\n\nAlice')
+      const original = Buffer.from('Quarterly report\nRevenue is up 18% this quarter.\n', 'utf8')
+      await page.locator('input[type="file"]').setInputFiles({
+        name: 'quarterly-report.txt',
+        mimeType: 'text/plain',
+        buffer: original,
+      })
+      await expect(page.getByText('quarterly-report.txt')).toBeVisible()
+      await pause(page, 1500)
+      await page.getByRole('button', { name: /^send$/i }).click()
+      if (RECORD_MEDIA) {
+        await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible()
+        await pause(page, 800)
+        await shot(page, '12-upload-with-cancel')
+      }
+
+      await expect.poll(() => readBridgeMail(sender!), { timeout: 20_000 }).not.toBeNull()
+      const rumor = (await readBridgeMail(sender))!
+      await pause(page, 1500)
+
+      // The bridge gets a small, finished email: links, no file and no file keys.
+      expect(rumor.content.length).toBeLessThan(10_000)
+      expect(rumor.tags.some((tag) => tag[0] === 'imeta')).toBe(false)
+      const mail = await new PostalMime().parse(Buffer.from(rumor.content, 'latin1'))
+      expect(mail.attachments).toEqual([])
+      expect(mail.text).toContain('https://drive.formstr.app/#shared=')
+
+      const inboxContext = await newContext({ serviceWorkers: 'block' })
+      const inbox = await inboxContext.newPage()
+      try {
+        await mockBlossom(inboxContext, blossom)
+        if (RECORD_MEDIA) {
+          // The link names the mock relay on localhost, which browsers block
+          // for public sites like Drive unless the user allows it.
+          await inboxContext.grantPermissions(['local-network-access'], {
+            origin: 'https://drive.formstr.app',
+          })
+          // With no save dialog and no service worker (blocked above), Drive
+          // uses an ordinary browser download, which Playwright can check.
+          await inboxContext.addInitScript(() => {
+            Reflect.deleteProperty(window, 'showSaveFilePicker')
+          })
+        }
+        if (!RECORD_MEDIA) {
+          await inboxContext.route('https://drive.formstr.app/**', (route) =>
+            route.fulfill({ status: 200, contentType: 'text/html', body: 'drive' }),
+          )
+        }
+        await inboxContext.route('https://inbox.example/**', (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'text/html; charset=utf-8',
+            body:
+              '<body style="font-family:sans-serif;max-width:760px;margin:32px auto">' +
+              '<p style="color:#666">External mail client (test stand-in)</p>' +
+              `<h2>${mail.subject}</h2><p>From: ${ALIAS_SENDER}</p><hr>${mail.html}`,
+          }),
+        )
+        await inbox.goto('https://inbox.example/')
+        await expect(inbox.getByText('Encrypted attachments')).toBeVisible()
+        await pause(inbox, 2500)
+        await shot(inbox, '13-external-email')
+        await inbox.getByRole('link', { name: 'quarterly-report.txt' }).click()
+        await expect(inbox).toHaveURL(/^https:\/\/drive\.formstr\.app\/#shared=naddr1/)
+
+        if (RECORD_MEDIA) {
+          await expect(inbox.getByText('quarterly-report.txt').first()).toBeVisible({ timeout: 30_000 })
+          await pause(inbox, 2000)
+          await shot(inbox, '14-external-drive')
+          const downloading = inbox.waitForEvent('download', { timeout: 20_000 })
+          await inbox.getByRole('button', { name: /download/i }).first().click()
+          const file = await (await downloading).path()
+          expect(fs.readFileSync(file).equals(original)).toBe(true)
+          await pause(inbox, 1200)
+          await inbox.getByRole('button', { name: /preview/i }).first().click()
+          await pause(inbox, 2500)
+          await shot(inbox, '15-external-preview')
+        }
+      } catch (error) {
+        await shot(inbox, '99-external-failure')
+        throw error
+      } finally {
+        await inboxContext.close()
+        if (RECORD_MEDIA) await inbox.video()?.saveAs(path.join(MEDIA_DIR, 'external-inbox.webm'))
+      }
+    } finally {
+      await senderContext.close()
+      if (RECORD_MEDIA) await page.video()?.saveAs(path.join(MEDIA_DIR, 'external-sender.webm'))
+      await browser.close()
     }
   })
 })
