@@ -4,9 +4,6 @@ import { useSettingsStore } from '@/app/store/settings'
 import { useMailStore } from '@/app/store/mail'
 import { sendMail, isUnregisteredSenderError } from '@/app/lib/mail/send'
 import { protocolSigner } from '@/app/lib/nostr/protocol-signer'
-import { fetchBlossomServerList } from '@/app/lib/nostr/blossom'
-import { DEFAULT_BLOSSOM_SERVERS, FORMSTR_BLOSSOM_URL } from '@/app/lib/nostr/constants'
-import { resolveServerChoice } from '@/app/lib/servers'
 import {
   attachmentLimitError,
   type AttachmentUploadProgress,
@@ -22,6 +19,7 @@ import type { ResolveContext } from '@/app/lib/mail/resolve'
 import type { Draft } from '@/app/lib/mail/draft'
 import { useContacts } from '@/app/hooks/useContacts'
 import { useComposerEncryption, noEncryptReason } from '@/app/hooks/compose/useComposerEncryption'
+import { useAttachmentServers } from '@/app/hooks/compose/useAttachmentServers'
 import { useRecipientAutocomplete } from '@/app/hooks/compose/useRecipientAutocomplete'
 import { ownKeypairFor } from '@/app/lib/pgp/keyring'
 import { getSessionPassphrase, setSessionPassphrase } from '@/app/lib/pgp/session'
@@ -41,6 +39,7 @@ import {
   ComposerAttachments,
   type ComposerAttachment,
 } from '@/app/components/compose/ComposerAttachments'
+import { AttachmentServerPicker } from '@/app/components/compose/AttachmentServerPicker'
 import { PaperclipIcon } from '@/app/components/ui/icons'
 
 interface ComposeModalProps {
@@ -108,6 +107,11 @@ export function ComposeModal({
   )
   const [error, setError] = useState('')
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
+  const uploadServers = useAttachmentServers({
+    pubkey: account?.pubkey,
+    settings,
+    enabled: attachments.length > 0,
+  })
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   // A local From pick always wins over the derived default. Keeping it here
   // (rather than mirroring it into the sidebar's inbox filter) means composing
@@ -320,17 +324,13 @@ export function ComposeModal({
             data: new Uint8Array(await attachment.file.arrayBuffer()),
           })),
         )
-        const blossomList = await fetchBlossomServerList(account.pubkey).catch(() => ({
-          servers: DEFAULT_BLOSSOM_SERVERS,
-          hasList: false,
-        }))
-        attachmentServers = resolveServerChoice(
-          blossomList,
-          FORMSTR_BLOSSOM_URL,
-          settings.formstrBlossomEnabled,
-        ).current
+        attachmentServers = await uploadServers.resolveSelected()
         if (attachmentServers.length === 0) {
-          throw new Error('Choose an attachment server in Settings before sending attachments.')
+          throw new Error(
+            uploadServers.servers?.length
+              ? 'Choose at least one server for your attachments.'
+              : 'Choose an attachment server in Settings before sending attachments.',
+          )
         }
         setAttachmentProgress({
           index: 1,
@@ -483,7 +483,14 @@ export function ComposeModal({
           attachments={attachments}
           disabled={sending}
           onRemove={(id) => setAttachments((current) => current.filter((a) => a.id !== id))}
-        />
+        >
+          <AttachmentServerPicker
+            servers={uploadServers.servers}
+            selected={uploadServers.selected}
+            disabled={sending}
+            onToggle={uploadServers.toggle}
+          />
+        </ComposerAttachments>
 
         {sending && attachmentProgress && (
           <div

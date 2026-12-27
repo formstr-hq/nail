@@ -19,12 +19,15 @@ export function ComposerAttachments({
   attachments,
   disabled,
   onRemove,
+  children,
 }: {
   attachments: ComposerAttachment[]
   /** True while sending: the files are already on their way, so removing one
    *  from the list would not stop it going out. */
   disabled: boolean
   onRemove: (id: string) => void
+  /** Shown under the files: where they will be uploaded. */
+  children: React.ReactNode
 }) {
   if (attachments.length === 0) return null
 
@@ -55,9 +58,7 @@ export function ComposerAttachments({
           </IconButton>
         </div>
       ))}
-      <p className="text-[10.5px] leading-relaxed text-subtle">
-        Files are encrypted and uploaded when you send.
-      </p>
+      {children}
     </div>
   )
 }

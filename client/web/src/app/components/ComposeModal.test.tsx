@@ -117,6 +117,33 @@ describe('ComposeModal happy path', () => {
     expect(new TextDecoder().decode(call.attachments![0].data)).toBe('hello attachment')
   })
 
+  it('uploads only to the servers left ticked, and always keeps one', async () => {
+    blossomMocks.fetchBlossomServerList.mockResolvedValue({
+      servers: ['https://blossom.formstr.app', 'https://mine.example'],
+      hasList: true,
+    })
+    const user = userEvent.setup()
+    render(<ComposeModal {...PROPS} />)
+    await user.upload(
+      screen.getByLabelText('Choose files to attach'),
+      new File(['hello'], 'notes.txt', { type: 'text/plain' }),
+    )
+    expect(await screen.findByText('Formstr, mine.example')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Choose servers' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Formstr' }))
+    expect(screen.getByText(/only one copy will be kept/i)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'mine.example' })).toBeDisabled()
+
+    await user.type(
+      screen.getByPlaceholderText('npub, name@domain, or an email address'),
+      'friend@mailstr.app',
+    )
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+    await waitFor(() => expect(sendMail).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(sendMail).mock.calls[0][0].attachmentServers).toEqual(['https://mine.example'])
+  })
+
   it('stops the send and keeps the draft when an upload is cancelled or closed', async () => {
     const user = userEvent.setup()
     const pending = (params: Parameters<typeof sendMail>[0]) => {
