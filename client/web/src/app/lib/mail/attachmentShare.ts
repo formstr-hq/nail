@@ -1,5 +1,6 @@
 import { getLocalRelay } from '@/app/lib/nostr/localRelay'
 import { fetchDmRelays } from '@/app/lib/nostr/relays'
+import { isNativeApp } from '@/lib/platform'
 import { formatSize } from './attachments'
 import { splitPlainLinks } from './plainLinks'
 import type { UploadedAttachment } from './attachmentUpload'
@@ -142,9 +143,19 @@ export function plainTextToHtml(text: string): string {
   return `<div>${inner}</div>`
 }
 
-/** Always the public site, even from staging or the phone app: recipients load
- *  it from their inbox. Made by scripts/render-app-icon.py. */
-const LOGO_URL = 'https://mailstr.app/email-logo.png'
+const PUBLIC_SITE = 'https://mailstr.app'
+
+/**
+ * Where recipients load the logo from: the site this message is sent from, so
+ * staging uses its own copy. The phone app and local development run on an
+ * address nobody else can reach, so they use the public site. The file is made
+ * by scripts/render-app-icon.py.
+ */
+function logoUrl(): string {
+  const { protocol, hostname, origin } = window.location
+  const reachable = protocol === 'https:' && hostname !== 'localhost' && !isNativeApp()
+  return `${reachable ? origin : PUBLIC_SITE}/email-logo.png`
+}
 
 /**
  * The message with a Mailstr-branded box of download links. Tables, `bgcolor`
@@ -156,12 +167,13 @@ export function htmlWithLinks(html: string, files: readonly SharedAttachment[]):
   const table = 'table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
   const items = files.map(
     (f) =>
-      '<tr><td style="padding:0 20px 8px">' +
-      `<${table} bgcolor="#f4f4f3" style="border-radius:8px"><tr><td style="padding:12px 14px">` +
-      `<a href="${escapeHtml(f.url)}" style="display:block;color:#0b0b0c;text-decoration:none;word-break:break-word">` +
-      `<b>${escapeHtml(f.filename)}</b><br>` +
-      `<span style="font-size:13px;color:#66645f">${formatSize(f.size)} &middot; ` +
-      '<span style="color:#c62a2f;text-decoration:underline">Download</span></span></a>' +
+      '<tr><td style="padding:0 20px 10px">' +
+      `<${table} bgcolor="#f4f4f3" style="border:1px solid #c9c7c2;border-radius:8px"><tr><td style="padding:2px">` +
+      // The padding is on the link, so the whole card is clickable.
+      `<a href="${escapeHtml(f.url)}" style="display:block;padding:11px 14px;color:#0b0b0c;text-decoration:none;word-break:break-word">` +
+      '<span style="float:right;padding-left:12px;font-size:26px;line-height:40px;color:#c62a2f">&rsaquo;</span>' +
+      `<b style="color:#c62a2f;text-decoration:underline">${escapeHtml(f.filename)}</b><br>` +
+      `<span style="font-size:13px;color:#66645f">${formatSize(f.size)}</span></a>` +
       '</td></tr></table></td></tr>',
   )
   const box = [
@@ -170,7 +182,7 @@ export function htmlWithLinks(html: string, files: readonly SharedAttachment[]):
       'font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.45;color:#0b0b0c">',
     '<tr><td style="padding:18px 20px 14px">' +
       '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>' +
-      `<td width="40"><img src="${LOGO_URL}" width="40" height="40" alt="" style="display:block;border:0"></td>` +
+      `<td width="40"><img src="${logoUrl()}" width="40" height="40" alt="" style="display:block;border:0"></td>` +
       '<td style="padding-left:12px"><b style="font-size:17px">Mailstr</b><br>' +
       '<span style="font-size:13px;color:#66645f">Encrypted attachments</span></td>' +
       '</tr></table></td></tr>',
