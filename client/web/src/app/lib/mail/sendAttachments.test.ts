@@ -263,6 +263,19 @@ describe('send with attachments', () => {
     expect(doc.querySelector('table')!.textContent).toContain('Mailstr')
   })
 
+  it.each([
+    ['https://stg.mailstr.app', false, 'https://stg.mailstr.app'],
+    ['http://localhost:5173', false, 'https://mailstr.app'],
+    ['https://localhost', true, 'https://mailstr.app'],
+  ])('loads the logo for mail sent from %s (native: %s) from %s', (page, native, expected) => {
+    vi.stubGlobal('location', new URL(page))
+    if (native) vi.stubGlobal('Capacitor', { isNativePlatform: () => true })
+    const html = htmlWithLinks('<p>Hi</p>', [
+      { filename: 'a.pdf', size: 3, url: 'https://drive.formstr.app/#shared=x&k=y' },
+    ])
+    expect(html).toContain(`src="${expected}/email-logo.png"`)
+  })
+
   describe('with PGP', () => {
     let alice: Awaited<ReturnType<typeof generateKeySet>>
     let bob: Awaited<ReturnType<typeof generateKeySet>>
