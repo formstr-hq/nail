@@ -137,9 +137,14 @@ describe('ComposeModal happy path', () => {
     )
 
     await user.click(screen.getByRole('button', { name: /^send$/i }))
-    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    // The files were copied when Send was pressed, so removing one now would
+    // only look like it worked.
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeDisabled()
+    await user.click(cancel)
     expect(await screen.findByText(/sending cancelled/i)).toBeInTheDocument()
     expect(screen.getByText('notes.txt')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeEnabled()
 
     await user.click(screen.getByRole('button', { name: /^send$/i }))
     await screen.findByRole('button', { name: 'Cancel' })

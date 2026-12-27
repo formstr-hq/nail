@@ -17,9 +17,13 @@ export interface ComposerAttachment {
  */
 export function ComposerAttachments({
   attachments,
+  disabled,
   onRemove,
 }: {
   attachments: ComposerAttachment[]
+  /** True while sending: the files are already on their way, so removing one
+   *  from the list would not stop it going out. */
+  disabled: boolean
   onRemove: (id: string) => void
 }) {
   if (attachments.length === 0) return null
@@ -44,6 +48,7 @@ export function ComposerAttachments({
           <IconButton
             title={`Remove ${attachment.filename}`}
             aria-label={`Remove ${attachment.filename}`}
+            disabled={disabled}
             onClick={() => onRemove(attachment.id)}
           >
             <XIcon className="h-3.5 w-3.5" />

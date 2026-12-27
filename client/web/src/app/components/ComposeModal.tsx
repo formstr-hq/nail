@@ -481,6 +481,7 @@ export function ComposeModal({
 
         <ComposerAttachments
           attachments={attachments}
+          disabled={sending}
           onRemove={(id) => setAttachments((current) => current.filter((a) => a.id !== id))}
         />
 
