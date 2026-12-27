@@ -9,6 +9,8 @@ interface ImportMetaEnv {
   readonly VITE_BRIDGE_DOMAIN?: string;
   /** Comma-separated relay override (e2e points the app at a local mock). */
   readonly VITE_DEFAULT_RELAYS?: string;
+  /** Comma-separated attachment-server override (e2e points the app at a local mock). */
+  readonly VITE_DEFAULT_BLOSSOM_SERVERS?: string;
   /** "1" in a store build (Play / App Store): no Lightning, no card code. */
   readonly VITE_STORE_BUILD?: string;
 }

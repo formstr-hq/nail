@@ -117,7 +117,7 @@ export async function publishDmRelays(
   active: ActiveSigner,
 ): Promise<void> {
   const clean = [...new Set(relays.map((r) => r.trim()).filter(Boolean))]
-  if (!clean.length) throw new Error('Add at least one relay')
+  if (!clean.length) throw new Error('Add at least one mail server')
 
   const event = await withSignerTimeout('signEvent', () =>
     active.signEvent({
@@ -128,13 +128,15 @@ export async function publishDmRelays(
     }),
   )
 
+  // Always broadcast to the defaults too, even when Formstr is turned off: the
+  // list is public, and it is where senders look to find out where mail goes.
   const targets = [...new Set([...clean, ...DEFAULT_RELAYS])]
   const outcomes = await getLocalRelay().publish(event, { relays: targets })
   const accepted = outcomes.filter((o) => o.status === 'accepted')
 
   if (!accepted.length) {
-    const reason = outcomes.find((o) => o.message)?.message ?? 'no relay accepted the event'
-    throw new Error(`Could not save relays: ${reason}`)
+    const reason = outcomes.find((o) => o.message)?.message ?? 'no server accepted the update'
+    throw new Error(`Could not save mail server: ${reason}`)
   }
 
   clearDmRelayCache(pubkey)

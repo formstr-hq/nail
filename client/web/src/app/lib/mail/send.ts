@@ -14,6 +14,25 @@ import { deliverWraps } from './deliver'
 import { BRIDGE_DOMAIN } from '@/app/lib/nostr/constants'
 import { lookupNip05ForAuth } from '@/app/lib/nostr/nip05'
 import { buildRfc2822 } from './rfc2822'
+import {
+  attachmentLimitError,
+  buildImetaTag,
+  deleteUploadedBlobs,
+  placeholderUpload,
+  uploadMailAttachments,
+  type UploadedAttachment,
+  type AttachmentUploadProgress,
+  type PendingAttachment,
+} from './attachmentUpload'
+import {
+  bodyWithLinks,
+  htmlWithLinks,
+  placeholderShares,
+  plainTextToHtml,
+  shareAttachments,
+  type SharedAttachment,
+} from './attachmentShare'
+import { MAX_WRAP_EVENT_BYTES, wrapEventSize } from './wrapSize'
 import { resolveRecipients, type ResolveContext } from './resolve'
 import type { MailAddress } from '@/app/types/mail'
 import type { PgpSettings } from '@/app/lib/pgp/keyring'
@@ -160,13 +179,23 @@ export interface SendMailParams {
   encrypt?: boolean
   /** Session passphrase for the From alias's key, when it is passphrase-locked. */
   pgpPassphrase?: string
+  /** Files to upload to the user's attachment servers and reference via imeta. */
+  attachments?: PendingAttachment[]
+  /** Effective attachment servers chosen by the user (default + extras). */
+  attachmentServers?: string[]
+  /** Live attachment encryption/upload progress for the composer UI. */
+  onAttachmentProgress?: (progress: AttachmentUploadProgress) => void
+  /** Cancels the send. Only honoured until delivery starts. */
+  signal?: AbortSignal
+  /** Called once the message is about to go out and can no longer be cancelled. */
+  onDelivering?: () => void
 }
 
 /**
  * Everything `buildWraps` needs — `SendMailParams` minus the active signer,
  * which only the delivery half (`deliverWraps`) consumes.
  */
-export type BuildWrapsParams = Omit<SendMailParams, 'active'>
+export type BuildWrapsParams = Omit<SendMailParams, 'active' | 'onDelivering'>
 
 /**
  * Build every gift wrap this message needs.
@@ -227,6 +256,21 @@ export async function buildWraps(
     return true
   })
 
+  // Every check that can refuse the message runs before the upload, so a
+  // refusal never leaves files behind on the user's attachment servers.
+  //
+  // External recipients get share links (see attachmentShare.ts). A link opens
+  // the file for whoever holds it, so under PGP the links go inside the
+  // encrypted body and nowhere else.
+  const attachmentList = params.attachments ?? []
+  const attachmentServers = params.attachmentServers ?? []
+  if (attachmentList.length) {
+    const refusal = attachmentServers.length
+      ? attachmentLimitError(attachmentList.map((a) => a.data.byteLength))
+      : 'Choose an attachment server in Settings before sending attachments.'
+    if (refusal) return { wraps: [], targets: [], errors: [refusal] }
+  }
+
   // Headers must match the deduped routing: a recipient present in both To and
   // Cc appears once in the wrap, so it must appear once in the document too (To
   // wins). Otherwise the reader sees a duplicate address with no second copy.
@@ -248,7 +292,7 @@ export async function buildWraps(
   // already in To) should not be emitted at all.
   const fullCc = ccHeaders.length ? ccHeaders : undefined
 
-  const rfc2822 = buildRfc2822({
+  const rfcParams = {
     from,
     to: fullTo,
     cc: fullCc,
@@ -257,8 +301,10 @@ export async function buildWraps(
     bodyHtml: params.bodyHtml,
     inReplyTo: params.inReplyTo,
     references: params.references,
-  })
-
+    // Shared by the Sent copy and the external copy, so replies thread.
+    messageId: `<${crypto.randomUUID()}@${BRIDGE_DOMAIN}>`,
+  }
+  const rfc2822 = buildRfc2822(rfcParams)
   // §4 "Content is a byte string": the rumor carries the message as one code
   // unit per octet, so the far side can recover the exact bytes. We compose in
   // UTF-8 and declare that charset, so encode here rather than shipping the
@@ -267,19 +313,30 @@ export async function buildWraps(
 
   const wraps: Event[] = []
   const targets: string[] = []
+  let attachmentTags: string[][] = []
+
+  const rumorFor = (
+    recipientPubkey: string,
+    wrapSecret: Uint8Array,
+    deliverTo?: string[],
+    rfcOverride?: string,
+  ) =>
+    buildMailRumor({
+      senderPubkey,
+      recipientPubkey,
+      rfc2822: rfcOverride ?? content,
+      deliverTo,
+      wrapSecret,
+      // The bridge delivers links, so it has no use for the file keys.
+      extraTags: deliverTo ? [] : attachmentTags,
+    })
 
   const add = async (recipientPubkey: string, deliverTo?: string[], rfcOverride?: string) => {
     // One ephemeral key per wrap, generated first and shared between the rumor
     // (WRAP_KEY_TAG — what makes the recipient's "delete forever" real) and the
     // wrap signature. Splitting them hands the recipient a useless key.
     const ephemeralSk = generateSecretKey()
-    const rumor = buildMailRumor({
-      senderPubkey,
-      recipientPubkey,
-      rfc2822: rfcOverride ?? content,
-      deliverTo,
-      wrapSecret: ephemeralSk,
-    })
+    const rumor = rumorFor(recipientPubkey, ephemeralSk, deliverTo, rfcOverride)
     wraps.push(await sealAndWrap(rumor, recipientPubkey, signer, { ephemeralSk }))
     targets.push(recipientPubkey)
   }
@@ -299,6 +356,7 @@ export async function buildWraps(
   const pgpTolist = [...nostrTargets.map((r) => r.headerAddress), ...legacy]
   const pgpRecipients = pgpTolist.filter(keyed)
   let pgpRfc: string | undefined
+  let encryptToRfc: ((body: string) => Promise<string>) | undefined
   if (params.encrypt) {
     // Fail closed when the lock is on but the key state cannot back it: a
     // missing map or a missing From key is a caller/settings divergence, and
@@ -317,10 +375,22 @@ export async function buildWraps(
         errors: [`Could not encrypt this message: no PGP key for ${from.address}.`],
       }
     }
-    try {
+    // A keyless recipient's copy is plaintext, and so would its links be.
+    const keyless = legacy.filter((address) => !keyed(address))
+    if (attachmentList.length && keyless.length) {
+      return {
+        wraps: [],
+        targets: [],
+        errors: [
+          `Attachments cannot be encrypted for ${keyless.join(', ')}: no PGP key. ` +
+            `Turn off encryption for this message, or send to them separately.`,
+        ],
+      }
+    }
+    encryptToRfc = async (body) => {
       const { encryptBody } = await import('@/app/lib/pgp/compose')
       const armored = await encryptBody({
-        body: params.body,
+        body,
         fromAddress: from.address,
         recipients: pgpRecipients,
         settings: pgp,
@@ -328,7 +398,7 @@ export async function buildWraps(
       })
       // Deliberately no bodyHtml: the HTML part would carry the plaintext the
       // PGP layer exists to protect.
-      pgpRfc = bytesToMessageString(
+      return bytesToMessageString(
         new TextEncoder().encode(
           buildRfc2822({
             from,
@@ -338,9 +408,13 @@ export async function buildWraps(
             body: armored,
             inReplyTo: params.inReplyTo,
             references: params.references,
+            messageId: rfcParams.messageId,
           }),
         ),
       )
+    }
+    try {
+      pgpRfc = await encryptToRfc(params.body)
     } catch (e) {
       // Fail closed. The user asked for encryption; silently falling back to
       // plaintext (the old behaviour) is how a locked key turned an encrypted
@@ -355,11 +429,6 @@ export async function buildWraps(
     }
   }
   const pgpKeyed = new Set(pgpRecipients.map((a) => a.trim().toLowerCase()))
-
-  for (const r of nostrTargets) {
-    const rfc = pgpKeyed.has(r.headerAddress.trim().toLowerCase()) ? pgpRfc : undefined
-    await add(r.pubkey, undefined, rfc)
-  }
 
   if (legacy.length) {
     if (!ctx.bridgePubkey) {
@@ -397,25 +466,115 @@ export async function buildWraps(
         errors: [unregisteredSenderError(from.address, ctx.localDomains)],
       }
     }
+  }
 
-    // MIXED encryption for legacy recipients: those we hold a key for ride the
-    // encrypted document; the rest go out as plaintext. Each mode gets its own
-    // bridge wrap (one wrap per mode, NOT per recipient — the bridge expands
-    // `deliver` tags), and each document carries the FULL To/Cc header lists
-    // so every recipient sees the complete audience, including those who
-    // received it in the other form — the standard "you were BCC'd by
-    // encryption" transparency a mixed send must preserve.
-    if (pgpRfc) {
-      const encryptable = legacy.filter((a) => pgpKeyed.has(a.trim().toLowerCase()))
-      const plaintext = legacy.filter((a) => !pgpKeyed.has(a.trim().toLowerCase()))
-      if (encryptable.length) await add(ctx.bridgePubkey, encryptable, pgpRfc)
-      if (plaintext.length) await add(ctx.bridgePubkey, plaintext)
-    } else {
-      await add(ctx.bridgePubkey, legacy)
+  const pgpRfcFor = (address: string) =>
+    pgpKeyed.has(address.trim().toLowerCase()) ? pgpRfc : undefined
+
+  /** The external copy of a message with attachments: links in the body. */
+  const linkedRfc = async (shared: SharedAttachment[]): Promise<string> => {
+    const linkedBody = bodyWithLinks(params.body, shared)
+    if (encryptToRfc) return encryptToRfc(linkedBody)
+    return bytesToMessageString(
+      new TextEncoder().encode(
+        buildRfc2822({
+          ...rfcParams,
+          body: linkedBody,
+          bodyHtml: htmlWithLinks(params.bodyHtml ?? plainTextToHtml(params.body), shared),
+        }),
+      ),
+    )
+  }
+
+  // Attachments make every copy bigger: tags for Nostr recipients, links (and
+  // the text a second time, as HTML) for external ones. Relays refuse events
+  // over a size cap, so measure each copy with stand-ins of the right length
+  // before uploading.
+  if (attachmentList.length) {
+    const standIns = attachmentList.map((a) => placeholderUpload(a, attachmentServers))
+    attachmentTags = standIns.map(buildImetaTag)
+    const wrapSecret = generateSecretKey()
+    const sizes = [
+      ...nostrTargets.map((r) =>
+        wrapEventSize(
+          rumorFor(r.pubkey, wrapSecret, undefined, pgpRfcFor(r.headerAddress)),
+          r.pubkey,
+        ),
+      ),
+      wrapEventSize(rumorFor(senderPubkey, wrapSecret, undefined, pgpRfc), senderPubkey),
+    ]
+    if (legacy.length && ctx.bridgePubkey) {
+      const rfc = await linkedRfc(await placeholderShares(standIns, senderPubkey))
+      sizes.push(
+        wrapEventSize(rumorFor(ctx.bridgePubkey, wrapSecret, legacy, rfc), ctx.bridgePubkey),
+      )
+    }
+    if (Math.max(...sizes) > MAX_WRAP_EVENT_BYTES) {
+      return {
+        wraps: [],
+        targets: [],
+        errors: [
+          'This message is too long to send with its attachments. ' +
+            'Shorten the text (including any quoted reply), attach fewer files, ' +
+            'or send the files in a separate message.',
+        ],
+      }
     }
   }
 
-  await add(senderPubkey, undefined, pgpRfc)
+  let uploaded: UploadedAttachment[] = []
+  try {
+    if (attachmentList.length) {
+      uploaded = await uploadMailAttachments(attachmentList, {
+        servers: attachmentServers,
+        signer,
+        signal: params.signal,
+        onProgress: params.onAttachmentProgress,
+      })
+      attachmentTags = uploaded.map(buildImetaTag)
+    }
+
+    for (const r of nostrTargets) {
+      await add(r.pubkey, undefined, pgpRfcFor(r.headerAddress))
+    }
+
+    if (legacy.length && ctx.bridgePubkey) {
+      let linkedContent: string | undefined
+      let linkedPgpRfc = pgpRfc
+      if (uploaded.length) {
+        const shared = await shareAttachments(uploaded, { senderPubkey, signal: params.signal })
+        const rfc = await linkedRfc(shared)
+        if (encryptToRfc) linkedPgpRfc = rfc
+        else linkedContent = rfc
+      }
+
+      // MIXED encryption for legacy recipients: those we hold a key for ride the
+      // encrypted document; the rest go out as plaintext. Each mode gets its own
+      // bridge wrap (one wrap per mode, NOT per recipient — the bridge expands
+      // `deliver` tags), and each document carries the FULL To/Cc header lists
+      // so every recipient sees the complete audience, including those who
+      // received it in the other form — the standard "you were BCC'd by
+      // encryption" transparency a mixed send must preserve.
+      if (linkedPgpRfc) {
+        const encryptable = legacy.filter((a) => pgpKeyed.has(a.trim().toLowerCase()))
+        const plaintext = legacy.filter((a) => !pgpKeyed.has(a.trim().toLowerCase()))
+        if (encryptable.length) await add(ctx.bridgePubkey, encryptable, linkedPgpRfc)
+        if (plaintext.length) await add(ctx.bridgePubkey, plaintext)
+      } else {
+        await add(ctx.bridgePubkey, legacy, linkedContent)
+      }
+    }
+
+    await add(senderPubkey, undefined, pgpRfc)
+    params.signal?.throwIfAborted()
+  } catch (e) {
+    // Nothing has been delivered yet, so no recipient can be holding a link.
+    void deleteUploadedBlobs(
+      uploaded.map((u) => u.blobHash),
+      { servers: attachmentServers, signer },
+    )
+    throw e
+  }
 
   return { wraps, targets, errors: [] }
 }
@@ -423,6 +582,10 @@ export async function buildWraps(
 export async function sendMail(params: SendMailParams): Promise<void> {
   const { wraps, targets, errors } = await buildWraps(params)
   if (errors.length) throw new Error(errors.join('; '))
+
+  // From here a timeout can hide a delivery that succeeded, so uploaded files
+  // are kept even on failure: an orphaned blob beats a recipient's dead link.
+  params.onDelivering?.()
 
   // Bridge-bound wraps ride the backend's send-wrap API first (discovered via
   // the well-known document) and only fall back to the relay publish when that

@@ -314,7 +314,7 @@ export function EmailView({ onCompose, selfAddresses, onBack, onRetryPartial }: 
               title={
                 isHeaderless
                   ? 'Wait for the message to finish arriving'
-                  : 'Permanently delete from relays and this device'
+                  : 'Permanently delete from your mail server and this device'
               }
               disabled={isHeaderless}
               onConfirm={fileAway(deleteForever)}
