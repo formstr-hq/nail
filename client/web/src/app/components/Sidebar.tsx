@@ -22,7 +22,7 @@ import { ThemeToggle } from '@/app/components/ui/ThemeToggle'
 interface SidebarProps {
   onCompose: () => void
   onSettings: () => void
-  /** Open Settings straight to the Relays pane (from the relay status line). */
+  /** Open Settings straight to the Mail server pane (from the status line). */
   onOpenRelays: () => void
   onAddAccount: () => void
   /** Open the in-app "buy a new address" flow. */
@@ -44,7 +44,7 @@ function RelayState({ status }: { status: InboxStatus }) {
     return (
       <div className="flex items-center gap-1.5 px-1 pt-2 text-[10px] text-destructive">
         <span className="h-1.5 w-1.5 flex-none rounded-full bg-destructive" />
-        <span className="truncate">Relays unreachable</span>
+        <span className="truncate">Mail server unreachable</span>
       </div>
     )
   }
@@ -62,7 +62,7 @@ function RelayState({ status }: { status: InboxStatus }) {
     <div className="flex items-center gap-1.5 px-1 pt-2 font-mono text-[10px] text-subtle">
       <span className="h-1.5 w-1.5 flex-none rounded-full bg-positive" />
       <span className="truncate">
-        {status.relays.length} {status.relays.length === 1 ? 'relay' : 'relays'}
+        {status.relays.length} mail {status.relays.length === 1 ? 'server' : 'servers'}
         {status.decoding > 0 && ` · reading ${status.decoding}`}
       </span>
     </div>
@@ -326,8 +326,8 @@ export function Sidebar({ onCompose, onSettings, onOpenRelays, onAddAccount, onB
         <button
           type="button"
           onClick={onOpenRelays}
-          title="Relay settings"
-          aria-label="Relay settings"
+          title="Mail server settings"
+          aria-label="Mail server settings"
           className="-mx-1 block w-[calc(100%+0.5rem)] rounded-md px-1 text-left transition-colors hover:bg-accent/60"
         >
           <RelayState status={status} />

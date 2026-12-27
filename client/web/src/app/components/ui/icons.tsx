@@ -162,7 +162,7 @@ export const BackIcon = (p: SVGProps<SVGSVGElement>) => (
 
 export const PaperclipIcon = (p: SVGProps<SVGSVGElement>) => (
   <Icon {...p}>
-    <path d="M13.234 20.252 21 12.3a3.94 3.94 0 0 0 0-5.573 3.94 3.94 0 0 0-5.573 0l-9.19 9.192a5.91 5.91 0 0 0 0 8.36 5.91 5.91 0 0 0 8.36 0l8.485-8.486" />
+    <path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" />
   </Icon>
 )
 

@@ -50,6 +50,7 @@ function isSettingsParam(v: string | undefined): v is SettingsParam {
     v === "menu" ||
     v === "addresses" ||
     v === "relays" ||
+    v === "attachments" ||
     v === "composing" ||
     v === "encryption" ||
     v === "security" ||

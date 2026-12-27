@@ -27,6 +27,11 @@ vi.mock('@/app/lib/pgp/session', () => ({
   setSessionPassphrase: vi.fn(),
 }))
 
+const blossomMocks = vi.hoisted(() => ({ fetchBlossomServerList: vi.fn() }))
+vi.mock('@/app/lib/nostr/blossom', () => ({
+  fetchBlossomServerList: blossomMocks.fetchBlossomServerList,
+}))
+
 import { sendMail } from '@/app/lib/mail/send'
 
 const CTX: ResolveContext = {
@@ -66,6 +71,11 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: {}, loaded: true, loading: false })
   useComposeOverlay.setState({ draft: null, minimized: false })
   useBridgeStore.setState({ probes: [], nip05: {} })
+  blossomMocks.fetchBlossomServerList.mockReset()
+  blossomMocks.fetchBlossomServerList.mockResolvedValue({
+    servers: ['https://blossom.formstr.app'],
+    hasList: false,
+  })
 })
 
 describe('ComposeModal happy path', () => {
@@ -84,6 +94,101 @@ describe('ComposeModal happy path', () => {
     expect(call.subject).toBe('Greetings')
     expect(call.body).toContain('Hello from the test suite.')
     expect(PROPS.onClose).toHaveBeenCalled()
+  })
+
+  it('attaches files and sends them to the configured attachment server', async () => {
+    const user = userEvent.setup()
+    render(<ComposeModal {...PROPS} />)
+
+    const file = new File(['hello attachment'], 'notes.txt', { type: 'text/plain' })
+    await user.upload(screen.getByLabelText('Choose files to attach'), file)
+    expect(screen.getByText('notes.txt')).toBeInTheDocument()
+
+    await user.type(screen.getByPlaceholderText('npub, name@domain, or an email address'), 'friend@mailstr.app')
+    await user.type(screen.getByPlaceholderText('What is this about?'), 'Files')
+    await user.type(screen.getByPlaceholderText('Write your message'), 'See attached.')
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+
+    await waitFor(() => expect(sendMail).toHaveBeenCalledTimes(1))
+    const call = vi.mocked(sendMail).mock.calls[0][0]
+    expect(call.attachmentServers).toEqual(['https://blossom.formstr.app'])
+    expect(call.attachments).toHaveLength(1)
+    expect(call.attachments![0].filename).toBe('notes.txt')
+    expect(new TextDecoder().decode(call.attachments![0].data)).toBe('hello attachment')
+  })
+
+  it('uploads only to the servers left ticked, and always keeps one', async () => {
+    blossomMocks.fetchBlossomServerList.mockResolvedValue({
+      servers: ['https://blossom.formstr.app', 'https://mine.example'],
+      hasList: true,
+    })
+    const user = userEvent.setup()
+    render(<ComposeModal {...PROPS} />)
+    await user.upload(
+      screen.getByLabelText('Choose files to attach'),
+      new File(['hello'], 'notes.txt', { type: 'text/plain' }),
+    )
+    expect(await screen.findByText('Formstr, mine.example')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Choose servers' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Formstr' }))
+    expect(screen.getByText(/only one copy will be kept/i)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'mine.example' })).toBeDisabled()
+
+    await user.type(
+      screen.getByPlaceholderText('npub, name@domain, or an email address'),
+      'friend@mailstr.app',
+    )
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+    await waitFor(() => expect(sendMail).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(sendMail).mock.calls[0][0].attachmentServers).toEqual(['https://mine.example'])
+  })
+
+  it('stops the send and keeps the draft when an upload is cancelled or closed', async () => {
+    const user = userEvent.setup()
+    const pending = (params: Parameters<typeof sendMail>[0]) => {
+      params.onAttachmentProgress?.({ index: 1, total: 1, filename: 'notes.txt', phase: 'uploading' })
+      return new Promise<void>((_, reject) => {
+        params.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    }
+    vi.mocked(sendMail).mockImplementationOnce(pending).mockImplementationOnce(pending)
+    render(<ComposeModal {...PROPS} />)
+    await user.upload(
+      screen.getByLabelText('Choose files to attach'),
+      new File(['hello'], 'notes.txt', { type: 'text/plain' }),
+    )
+    await user.type(
+      screen.getByPlaceholderText('npub, name@domain, or an email address'),
+      'friend@mailstr.app',
+    )
+
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    // The files were copied when Send was pressed, so removing one now would
+    // only look like it worked.
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeDisabled()
+    await user.click(cancel)
+    expect(await screen.findByText(/sending cancelled/i)).toBeInTheDocument()
+    expect(screen.getByText('notes.txt')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+    await screen.findByRole('button', { name: 'Cancel' })
+    await user.click(screen.getByTitle('Close'))
+    expect(await screen.findByText(/sending cancelled/i)).toBeInTheDocument()
+    expect(screen.getByText('Discard this draft?')).toBeInTheDocument()
+    expect(PROPS.onClose).not.toHaveBeenCalled()
+  })
+
+  it('refuses files over the size limit when they are picked', async () => {
+    const user = userEvent.setup()
+    render(<ComposeModal {...PROPS} />)
+    const file = new File(['x'], 'movie.mkv', { type: 'video/x-matroska' })
+    Object.defineProperty(file, 'size', { value: 101 * 1024 * 1024 })
+    await user.upload(screen.getByLabelText('Choose files to attach'), file)
+    expect(screen.getByText(/attachments can be up to 100/i)).toBeInTheDocument()
+    expect(screen.queryByText('movie.mkv')).not.toBeInTheDocument()
   })
 
   it('prefills a reply draft and focuses the body', () => {

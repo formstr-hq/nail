@@ -47,9 +47,9 @@ export function RemoteMessageCard({ email }: { email: Email }) {
             Large message stored remotely
           </p>
           <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
-            This {formatSize(remote.size) ?? 'large'} message is encrypted and kept on
-            Blossom to avoid splitting it across hundreds of relay events. Download it to
-            read the full content.
+            This {formatSize(remote.size) ?? 'large'} message is encrypted and stored on
+            your attachment server to avoid splitting it into hundreds of pieces. Download
+            it to read the full content.
           </p>
         </div>
       </div>

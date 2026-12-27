@@ -1,22 +1,36 @@
-import { RelayManager } from '@/app/components/RelayManager'
+import { ServerManager } from '@/app/components/ServerManager'
 import { Field } from '@/app/components/settings/Field'
+import { FORMSTR_RELAY_URL } from '@/app/lib/nostr/constants'
 
 export function RelaysSection({
-  relays,
-  onChange,
+  defaultEnabled,
+  onDefaultChange,
+  extras,
+  onExtrasChange,
+  loading,
 }: {
-  relays: string[] | null
-  onChange: (relays: string[]) => void
+  defaultEnabled: boolean
+  onDefaultChange: (enabled: boolean) => void
+  extras: string[]
+  onExtrasChange: (extras: string[]) => void
+  loading: boolean
 }) {
   return (
     <Field
-      label="Inbox relays"
-      hint="Where your encrypted mail is delivered and read from (kind 10050)."
+      label="Mail server"
+      hint="Which server should store your mails? Your messages are encrypted before they reach it, and you can change this at any time."
     >
-      {relays === null ? (
-        <p className="text-[11.5px] text-subtle">Loading your relays…</p>
+      {loading ? (
+        <p className="text-[11.5px] text-subtle">Loading your mail server…</p>
       ) : (
-        <RelayManager relays={relays} onChange={onChange} />
+        <ServerManager
+          kind="mail"
+          defaultServer={FORMSTR_RELAY_URL}
+          defaultEnabled={defaultEnabled}
+          onDefaultChange={onDefaultChange}
+          extras={extras}
+          onExtrasChange={onExtrasChange}
+        />
       )}
     </Field>
   )

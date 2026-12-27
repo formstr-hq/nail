@@ -21,13 +21,13 @@ export async function createAccount(page: Page, passphrase = 'e2e-pass-phrase') 
 }
 
 /**
- * Complete the one-time relay onboarding a fresh account always sees. A newly
- * created key is known to have no relay list, so it gets the one-click
- * "Confirm relays" (no Skip) — which publishes the recommended set to the local
- * mock relay and dismisses the screen.
+ * Complete the one-time server onboarding a fresh account always sees. A newly
+ * created key is known to have no server lists, so it gets the one-click
+ * "Confirm servers" (no Skip) — which publishes the recommended mail and
+ * attachment servers to the local mock relay and dismisses the screen.
  */
 export async function completeOnboarding(page: Page) {
-  const confirm = page.getByRole('button', { name: /confirm relays/i })
+  const confirm = page.getByRole('button', { name: /confirm servers/i })
   await expect(confirm).toBeVisible()
   await confirm.click()
   await expect(confirm).toBeHidden()

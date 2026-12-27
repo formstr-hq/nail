@@ -1,5 +1,6 @@
 import type { File as DriveFile } from '@formstr/drive-sdk'
 import type { Attachment } from '@/app/types/mail'
+import { downloadSharedFile } from './shareDownload'
 
 /**
  * Blossom-hosted attachments, fetched and decrypted client-side.
@@ -101,6 +102,8 @@ export async function decryptAttachment(
  */
 export async function resolveAttachment(attachment: Attachment): Promise<Uint8Array> {
   if (attachment.data) return attachment.data
+
+  if (attachment.shareUrl) return downloadSharedFile(attachment.shareUrl)
 
   if (!attachment.blossomUrl) {
     throw new Error('This attachment has no contents and no link to fetch')
