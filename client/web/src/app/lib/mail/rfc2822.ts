@@ -37,8 +37,11 @@ function appendTextBody(lines: string[], body: string, bodyHtml?: string) {
     lines.push(body)
     lines.push(`--${boundary}`)
     lines.push('Content-Type: text/html; charset=UTF-8')
+    // Encoded so no mail server on the way re-wraps a long line mid-tag or
+    // mid-link (SMTP caps lines at 998 bytes).
+    lines.push('Content-Transfer-Encoding: base64')
     lines.push('')
-    lines.push(bodyHtml)
+    lines.push(...foldBase64(bytesToBase64(new TextEncoder().encode(bodyHtml))))
     lines.push(`--${boundary}--`)
   } else {
     lines.push('Content-Type: text/plain; charset=UTF-8')

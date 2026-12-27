@@ -4,6 +4,7 @@ import {
   hasUsableServer,
   normalizeAttachmentServer,
   normalizeMailServer,
+  resolveServerChoice,
   splitServerList,
 } from './servers'
 
@@ -54,5 +55,27 @@ describe('server choice helpers', () => {
     expect(hasUsableServer(true, [])).toBe(true)
     expect(hasUsableServer(false, [])).toBe(false)
     expect(hasUsableServer(false, ['https://blossom.example'])).toBe(true)
+  })
+})
+
+describe('resolveServerChoice', () => {
+  const FORMSTR = 'wss://relay.formstr.app'
+
+  it('believes the published list over the synced preference', () => {
+    const custom = { servers: ['wss://one.example'], hasList: true }
+    expect(resolveServerChoice(custom, FORMSTR, true)).toEqual({
+      defaultOn: false,
+      extras: ['wss://one.example'],
+      current: ['wss://one.example'],
+    })
+    expect(resolveServerChoice({ servers: [FORMSTR], hasList: true }, FORMSTR, false).defaultOn).toBe(
+      true,
+    )
+  })
+
+  it('defaults to on without a list unless turned off', () => {
+    const none = { servers: [FORMSTR], hasList: false }
+    expect(resolveServerChoice(none, FORMSTR, undefined).current).toEqual([FORMSTR])
+    expect(resolveServerChoice(none, FORMSTR, false).current).toEqual([])
   })
 })

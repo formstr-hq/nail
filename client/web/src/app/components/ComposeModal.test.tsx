@@ -117,6 +117,48 @@ describe('ComposeModal happy path', () => {
     expect(new TextDecoder().decode(call.attachments![0].data)).toBe('hello attachment')
   })
 
+  it('stops the send and keeps the draft when an upload is cancelled or closed', async () => {
+    const user = userEvent.setup()
+    const pending = (params: Parameters<typeof sendMail>[0]) => {
+      params.onAttachmentProgress?.({ index: 1, total: 1, filename: 'notes.txt', phase: 'uploading' })
+      return new Promise<void>((_, reject) => {
+        params.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    }
+    vi.mocked(sendMail).mockImplementationOnce(pending).mockImplementationOnce(pending)
+    render(<ComposeModal {...PROPS} />)
+    await user.upload(
+      screen.getByLabelText('Choose files to attach'),
+      new File(['hello'], 'notes.txt', { type: 'text/plain' }),
+    )
+    await user.type(
+      screen.getByPlaceholderText('npub, name@domain, or an email address'),
+      'friend@mailstr.app',
+    )
+
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText(/sending cancelled/i)).toBeInTheDocument()
+    expect(screen.getByText('notes.txt')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /^send$/i }))
+    await screen.findByRole('button', { name: 'Cancel' })
+    await user.click(screen.getByTitle('Close'))
+    expect(await screen.findByText(/sending cancelled/i)).toBeInTheDocument()
+    expect(screen.getByText('Discard this draft?')).toBeInTheDocument()
+    expect(PROPS.onClose).not.toHaveBeenCalled()
+  })
+
+  it('refuses files over the size limit when they are picked', async () => {
+    const user = userEvent.setup()
+    render(<ComposeModal {...PROPS} />)
+    const file = new File(['x'], 'movie.mkv', { type: 'video/x-matroska' })
+    Object.defineProperty(file, 'size', { value: 101 * 1024 * 1024 })
+    await user.upload(screen.getByLabelText('Choose files to attach'), file)
+    expect(screen.getByText(/attachments can be up to 100/i)).toBeInTheDocument()
+    expect(screen.queryByText('movie.mkv')).not.toBeInTheDocument()
+  })
+
   it('prefills a reply draft and focuses the body', () => {
     render(
       <ComposeModal

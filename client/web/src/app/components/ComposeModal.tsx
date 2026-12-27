@@ -6,10 +6,11 @@ import { sendMail, isUnregisteredSenderError } from '@/app/lib/mail/send'
 import { protocolSigner } from '@/app/lib/nostr/protocol-signer'
 import { fetchBlossomServerList } from '@/app/lib/nostr/blossom'
 import { DEFAULT_BLOSSOM_SERVERS, FORMSTR_BLOSSOM_URL } from '@/app/lib/nostr/constants'
-import { effectiveServers, splitServerList } from '@/app/lib/servers'
-import type {
-  AttachmentUploadProgress,
-  PendingAttachment,
+import { resolveServerChoice } from '@/app/lib/servers'
+import {
+  attachmentLimitError,
+  type AttachmentUploadProgress,
+  type PendingAttachment,
 } from '@/app/lib/mail/attachmentUpload'
 import {
   signatureBlock,
@@ -118,6 +119,8 @@ export function ComposeModal({
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  // Set only while attachments can still be cancelled (before delivery starts).
+  const uploadAbortRef = useRef<AbortController | null>(null)
 
   // A reply pins the account address the original message was delivered to;
   // only an explicit pick in this composer can override it. If that mailbox is
@@ -209,6 +212,13 @@ export function ComposeModal({
 
   function addFiles(files: FileList | null) {
     if (!files?.length) return
+    const limitError = attachmentLimitError(
+      [...attachments, ...Array.from(files)].map((f) => f.size),
+    )
+    if (limitError) {
+      setError(limitError)
+      return
+    }
     const next: ComposerAttachment[] = Array.from(files).map((file) => ({
       id: crypto.randomUUID(),
       file,
@@ -220,7 +230,18 @@ export function ComposeModal({
     setError('')
   }
 
+  function cancelUpload() {
+    uploadAbortRef.current?.abort()
+  }
+
   function requestClose() {
+    // Closing mid-upload stops the send but keeps the draft on screen, so
+    // nothing goes out behind a closed composer and nothing typed is lost.
+    if (uploadAbortRef.current) {
+      cancelUpload()
+      setConfirmingDiscard(true)
+      return
+    }
     if (isDirty && !sending) setConfirmingDiscard(true)
     else onClose()
   }
@@ -268,6 +289,8 @@ export function ComposeModal({
     const toList = parseRecipients(to)
     setSending(true)
     setError('')
+    const abort = attachments.length > 0 ? new AbortController() : null
+    uploadAbortRef.current = abort
     try {
       // The From alias's own key signs any encrypted body; unlock it if locked.
       // Encryption itself happens in send.ts (once — see ADR-006), but the
@@ -301,12 +324,11 @@ export function ComposeModal({
           servers: DEFAULT_BLOSSOM_SERVERS,
           hasList: false,
         }))
-        const { extras } = splitServerList(blossomList.servers, FORMSTR_BLOSSOM_URL)
-        attachmentServers = effectiveServers(
-          settings.formstrBlossomEnabled !== false,
+        attachmentServers = resolveServerChoice(
+          blossomList,
           FORMSTR_BLOSSOM_URL,
-          extras,
-        )
+          settings.formstrBlossomEnabled,
+        ).current
         if (attachmentServers.length === 0) {
           throw new Error('Choose an attachment server in Settings before sending attachments.')
         }
@@ -329,6 +351,11 @@ export function ComposeModal({
         attachments: pendingAttachments,
         attachmentServers,
         onAttachmentProgress: setAttachmentProgress,
+        signal: abort?.signal,
+        onDelivering: () => {
+          uploadAbortRef.current = null
+          setAttachmentProgress(null)
+        },
         ctx,
         signer: protocolSigner(active),
         // The backend's owned-alias list, so a stale/transient NIP-05 probe
@@ -348,8 +375,15 @@ export function ComposeModal({
       })
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(
+        abort?.signal.aborted
+          ? 'Sending cancelled. Your draft and attachments are still here.'
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      )
     } finally {
+      uploadAbortRef.current = null
       setSending(false)
       setAttachmentProgress(null)
     }
@@ -469,6 +503,13 @@ export function ComposeModal({
               <span className="flex-none font-mono text-[10px] text-subtle">
                 {attachmentProgress.index} / {attachmentProgress.total}
               </span>
+              <button
+                type="button"
+                onClick={cancelUpload}
+                className="flex-none text-[11.5px] font-medium text-foreground underline underline-offset-2"
+              >
+                Cancel
+              </button>
             </div>
             <div className="h-1.5 overflow-hidden rounded-full bg-background">
               <div

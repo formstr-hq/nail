@@ -71,8 +71,7 @@ export function hasUsableServer(defaultEnabled: boolean, extras: readonly string
 
 /**
  * Split a stored server list into "does it include the default?" and the
- * user's extra servers. A missing explicit setting means the default is on,
- * so an old list that omits the Formstr server still shows the default on.
+ * user's extra servers.
  */
 export function splitServerList(
   servers: readonly string[],
@@ -95,4 +94,21 @@ export function splitServerList(
     extras.push(normalized)
   }
   return { includesDefault, extras }
+}
+
+/**
+ * What to show for an account's server choice, and what is in effect now.
+ *
+ * A published list is the single source of truth: mail is routed by it, so the
+ * Formstr toggle must say what the list says. The synced preference (absent
+ * means on) only decides when there is no list yet.
+ */
+export function resolveServerChoice(
+  list: { servers: readonly string[]; hasList: boolean },
+  defaultServer: string,
+  preference: boolean | undefined,
+): { defaultOn: boolean; extras: string[]; current: string[] } {
+  const { includesDefault, extras } = splitServerList(list.servers, defaultServer)
+  const defaultOn = list.hasList ? includesDefault : preference !== false
+  return { defaultOn, extras, current: effectiveServers(defaultOn, defaultServer, extras) }
 }

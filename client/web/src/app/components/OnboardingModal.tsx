@@ -19,7 +19,7 @@ import {
 import {
   effectiveServers,
   hasUsableServer,
-  splitServerList,
+  resolveServerChoice,
 } from '@/app/lib/servers'
 import { isFreshSignup, clearFreshSignup } from '@/app/lib/freshSignup'
 import { markOnboardingSkipped } from '@/app/lib/onboardingSkip'
@@ -134,16 +134,22 @@ export function OnboardingModal({
         }
         if (!alive) return
         if (relayRes.hasList || blossomRes.hasList) {
-          const relaySplit = splitServerList(relayRes.relays, FORMSTR_RELAY_URL)
-          const blossomSplit = splitServerList(blossomRes.servers, FORMSTR_BLOSSOM_URL)
-          setRelayExtras(relaySplit.extras)
-          setBlossomExtras(blossomSplit.extras)
-          initialRelaysRef.current = relayRes.hasList
-            ? effectiveServers(relayDefaultOn, FORMSTR_RELAY_URL, relaySplit.extras)
-            : []
-          initialBlossomsRef.current = blossomRes.hasList
-            ? effectiveServers(blossomDefaultOn, FORMSTR_BLOSSOM_URL, blossomSplit.extras)
-            : []
+          const relayChoice = resolveServerChoice(
+            { servers: relayRes.relays, hasList: relayRes.hasList },
+            FORMSTR_RELAY_URL,
+            settings.formstrRelayEnabled,
+          )
+          const blossomChoice = resolveServerChoice(
+            blossomRes,
+            FORMSTR_BLOSSOM_URL,
+            settings.formstrBlossomEnabled,
+          )
+          setRelayDefaultOn(relayChoice.defaultOn)
+          setBlossomDefaultOn(blossomChoice.defaultOn)
+          setRelayExtras(relayChoice.extras)
+          setBlossomExtras(blossomChoice.extras)
+          initialRelaysRef.current = relayRes.hasList ? relayChoice.current : []
+          initialBlossomsRef.current = blossomRes.hasList ? blossomChoice.current : []
           setPhase('has-list')
           return
         }

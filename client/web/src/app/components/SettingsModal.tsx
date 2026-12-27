@@ -14,7 +14,7 @@ import { FORMSTR_RELAY_URL, FORMSTR_BLOSSOM_URL } from '@/app/lib/nostr/constant
 import {
   effectiveServers,
   hasUsableServer,
-  splitServerList,
+  resolveServerChoice,
 } from '@/app/lib/servers'
 import { Button, IconButton } from '@/app/components/ui/Button'
 import { XIcon, AlertIcon, BackIcon, ChevronRightIcon } from '@/app/components/ui/icons'
@@ -78,8 +78,8 @@ export function SettingsModal({
   // flag is inert — the rail and content always show side by side.
   const [mobileDetail, setMobileDetail] = useState(initialSection != null)
 
-  // Server choices: Formstr's defaults are on unless the synced settings say
-  // otherwise. `extras` holds user-added servers; null while loading.
+  // Server choices: the published lists decide; without one, Formstr's defaults
+  // are on unless the synced settings say otherwise. `extras` holds user-added servers; null while loading.
   const [relayDefaultOn, setRelayDefaultOn] = useState(
     settings.formstrRelayEnabled !== false,
   )
@@ -99,9 +99,14 @@ export function SettingsModal({
     fetchDmRelayList(account.pubkey)
       .then((res) => {
         if (!alive) return
-        const { extras } = splitServerList(res.relays, FORMSTR_RELAY_URL)
-        setRelayExtras(extras)
-        initialRelaysRef.current = effectiveServers(relayDefault, FORMSTR_RELAY_URL, extras)
+        const choice = resolveServerChoice(
+          { servers: res.relays, hasList: res.hasList },
+          FORMSTR_RELAY_URL,
+          relayDefault,
+        )
+        setRelayDefaultOn(choice.defaultOn)
+        setRelayExtras(choice.extras)
+        initialRelaysRef.current = choice.current
       })
       .catch(() => {
         if (!alive) return
@@ -111,9 +116,10 @@ export function SettingsModal({
     fetchBlossomServerList(account.pubkey)
       .then((res) => {
         if (!alive) return
-        const { extras } = splitServerList(res.servers, FORMSTR_BLOSSOM_URL)
-        setBlossomExtras(extras)
-        initialBlossomsRef.current = effectiveServers(blossomDefault, FORMSTR_BLOSSOM_URL, extras)
+        const choice = resolveServerChoice(res, FORMSTR_BLOSSOM_URL, blossomDefault)
+        setBlossomDefaultOn(choice.defaultOn)
+        setBlossomExtras(choice.extras)
+        initialBlossomsRef.current = choice.current
       })
       .catch(() => {
         if (!alive) return

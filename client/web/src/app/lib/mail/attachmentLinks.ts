@@ -98,3 +98,18 @@ export function stripAttachmentLinksHtml(html: string | undefined): string | und
   if (start === -1 || end === -1) return html
   return (html.slice(0, start) + html.slice(end + HTML_END.length)).trim()
 }
+
+/** The Markdown link file our own composer sends to external recipients. */
+export const ENCRYPTED_ATTACHMENTS_FILENAME = 'encrypted_attachments.md'
+
+const MD_SHARE_LINK = /\[((?:\\.|[^\\[\]])+)\]\((https:\/\/[^\s()]+#shared=[^\s()]+)\)/g
+
+/** Turns the share links in `encrypted_attachments.md` into attachment chips. */
+export function parseEncryptedAttachmentsMd(content: ArrayBuffer | Uint8Array | string): Attachment[] {
+  const text = typeof content === 'string' ? content : new TextDecoder().decode(content)
+  return [...text.matchAll(MD_SHARE_LINK)].map(([, name, url]) => ({
+    filename: name.replace(/\\(.)/g, '$1'),
+    contentType: 'application/octet-stream',
+    shareUrl: url,
+  }))
+}

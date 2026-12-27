@@ -1,5 +1,22 @@
 import type { ProtocolSigner } from '@protocol'
 import type { FileSigner } from '@formstr/drive-sdk'
+import { formatSize } from './attachments'
+
+/**
+ * Most a single message may carry. Files are held in memory while they are
+ * encrypted, so an unbounded pick could take the tab down.
+ */
+export const MAX_ATTACHMENTS_BYTES = 100 * 1024 * 1024
+
+/** Why these files cannot be sent together, or null when they can. */
+export function attachmentLimitError(sizes: readonly number[]): string | null {
+  const total = sizes.reduce((sum, size) => sum + size, 0)
+  if (total <= MAX_ATTACHMENTS_BYTES) return null
+  return (
+    `Attachments can be up to ${formatSize(MAX_ATTACHMENTS_BYTES)} per message, ` +
+    `and these add up to ${formatSize(total)}. Remove a file or send them separately.`
+  )
+}
 
 export interface PendingAttachment {
   filename: string
@@ -26,6 +43,12 @@ export interface UploadedAttachmentMeta {
   blobHash: string
   unencryptedFileHash: string
   size: number
+}
+
+export interface UploadedAttachment extends UploadedAttachmentMeta {
+  /** Every server that accepted the ciphertext. */
+  servers: string[]
+  chunkSize: number
 }
 
 /**
@@ -61,10 +84,43 @@ function messageFrom(error: unknown): string {
 }
 
 /**
+ * Best-effort removal of uploaded blobs after a send that never went out. The
+ * uploader signs, once for all files. A server may refuse; what is left behind
+ * is ciphertext nobody holds a key to, so failures are not worth surfacing.
+ */
+export async function deleteUploadedBlobs(
+  hashes: readonly string[],
+  options: { servers: readonly string[]; signer: ProtocolSigner },
+): Promise<void> {
+  if (hashes.length === 0) return
+  try {
+    const { createBlossomAuthorization, createFetchBlossomTransport } = await import(
+      '@formstr/drive-sdk'
+    )
+    const transport = createFetchBlossomTransport()
+    if (!transport.delete) return
+    const authorization = await createBlossomAuthorization(
+      signerFor(options.signer),
+      'delete',
+      hashes,
+      'Delete unsent Mailstr attachments',
+      600,
+      () => Math.floor(Date.now() / 1000),
+    )
+    await Promise.allSettled(
+      options.servers.flatMap((server) =>
+        hashes.map((hash) => transport.delete!({ server, hash, authorization })),
+      ),
+    )
+  } catch (error) {
+    console.warn('[mail] could not remove unsent attachments:', messageFrom(error))
+  }
+}
+
+/**
  * Encrypt each attachment with the drive-sdk's NIP-FS format and upload the
- * ciphertext to the user's chosen attachment servers. Returns one `imeta` tag
- * per file for the mail rumor; the same tags are carried on every recipient's
- * wrap so any Mailstr reader can fetch the file from its Blossom server.
+ * ciphertext to the user's chosen attachment servers. If any file fails, or the
+ * send is cancelled, everything uploaded so far is removed again.
  */
 export async function uploadMailAttachments(
   attachments: readonly PendingAttachment[],
@@ -74,7 +130,7 @@ export async function uploadMailAttachments(
     signal?: AbortSignal
     onProgress?: (progress: AttachmentUploadProgress) => void
   },
-): Promise<string[][]> {
+): Promise<UploadedAttachment[]> {
   if (attachments.length === 0) return []
   if (options.servers.length === 0) {
     throw new Error('Choose an attachment server in Settings before sending attachments.')
@@ -85,16 +141,22 @@ export async function uploadMailAttachments(
   )
   const signer = signerFor(options.signer)
   const transport = createFetchBlossomTransport()
-  const tags: string[][] = []
+  const uploaded: UploadedAttachment[] = []
+  // Includes the blob in flight: a cancelled replicate may already have landed
+  // on some servers without telling us which.
+  const attempted: string[] = []
 
   for (const [offset, attachment] of attachments.entries()) {
     const index = offset + 1
     const total = attachments.length
     const filename = attachment.filename.trim() || 'attachment'
     const contentType = attachment.contentType.trim() || 'application/octet-stream'
-    options.onProgress?.({ index, total, filename, phase: 'encrypting' })
     try {
+      options.signal?.throwIfAborted()
+      options.onProgress?.({ index, total, filename, phase: 'encrypting' })
       const encrypted = await encryptFile(attachment.data)
+      options.signal?.throwIfAborted()
+      attempted.push(encrypted.blobHash)
       // Emit an immediate uploading state too: XHR upload progress is not
       // guaranteed to fire (and never does on tiny local uploads), but the
       // request is already in flight and the user should see that.
@@ -127,22 +189,24 @@ export async function uploadMailAttachments(
       const primary = upload.landed[0]
       if (!primary) throw new Error('No attachment server accepted the upload')
       const url = `${primary.replace(/\/+$/, '')}/${encrypted.blobHash}`
-      tags.push(
-        buildImetaTag({
-          url,
-          filename,
-          contentType,
-          encryptionKey: encrypted.encryptionKey,
-          blobHash: encrypted.blobHash,
-          unencryptedFileHash: encrypted.unencryptedFileHash,
-          size: encrypted.size,
-        }),
-      )
+      uploaded.push({
+        url,
+        filename,
+        contentType,
+        encryptionKey: encrypted.encryptionKey,
+        blobHash: encrypted.blobHash,
+        unencryptedFileHash: encrypted.unencryptedFileHash,
+        size: encrypted.size,
+        chunkSize: encrypted.chunkSize,
+        servers: upload.landed,
+      })
       options.onProgress?.({ index, total, filename, phase: 'done' })
     } catch (error) {
+      void deleteUploadedBlobs(attempted, options)
+      if (options.signal?.aborted) throw error
       throw new Error(`Could not upload attachment "${filename}": ${messageFrom(error)}`)
     }
   }
 
-  return tags
+  return uploaded
 }

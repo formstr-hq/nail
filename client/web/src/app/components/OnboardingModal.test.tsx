@@ -39,11 +39,11 @@ const STATUS = { phase: 'live' as const, relays: ['wss://one.example'], decoding
 beforeEach(() => {
   vi.clearAllMocks()
   relayMocks.fetchDmRelayList.mockResolvedValue({
-    relays: ['wss://one.example', 'wss://two.example'],
+    relays: [FORMSTR_RELAY_URL, 'wss://one.example'],
     hasList: true,
   })
   blossomMocks.fetchBlossomServerList.mockResolvedValue({
-    servers: ['https://blossom.example'],
+    servers: [FORMSTR_BLOSSOM_URL, 'https://blossom.example'],
     hasList: true,
   })
   relayMocks.publishDmRelays.mockResolvedValue(undefined)
@@ -66,7 +66,7 @@ async function renderHasList() {
 }
 
 describe('OnboardingModal', () => {
-  it('asks both server questions and defaults both Formstr servers on', async () => {
+  it('asks both server questions and shows Formstr on when the lists include it', async () => {
     await renderHasList()
     expect(screen.getByText('Which server should store your mails?')).toBeInTheDocument()
     expect(screen.getByText('Which server should store your attachments?')).toBeInTheDocument()
@@ -76,6 +76,29 @@ describe('OnboardingModal', () => {
     expect(
       screen.getByRole('checkbox', { name: /default attachment server/i }),
     ).toBeChecked()
+  })
+
+  it('shows Formstr off, and leaves the lists alone, when they do not include it', async () => {
+    relayMocks.fetchDmRelayList.mockResolvedValue({ relays: ['wss://one.example'], hasList: true })
+    blossomMocks.fetchBlossomServerList.mockResolvedValue({
+      servers: ['https://blossom.example'],
+      hasList: true,
+    })
+    const user = userEvent.setup()
+    const { confirm } = await renderHasList()
+    const mail = screen.getByRole('checkbox', { name: /default mail server/i })
+    expect(mail).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /default attachment server/i })).not.toBeChecked()
+
+    // Turning it on is a real change, so it is published.
+    await user.click(mail)
+    await user.click(confirm)
+    await waitFor(() => expect(relayMocks.publishDmRelays).toHaveBeenCalledTimes(1))
+    expect(relayMocks.publishDmRelays.mock.calls[0][0]).toEqual([
+      FORMSTR_RELAY_URL,
+      'wss://one.example',
+    ])
+    expect(blossomMocks.publishBlossomServers).not.toHaveBeenCalled()
   })
 
   it('skips without publishing servers or syncing a settings write', async () => {

@@ -4,7 +4,9 @@ import type { ProtocolSigner } from '@protocol'
 const driveMocks = vi.hoisted(() => ({
   encryptFile: vi.fn(),
   uploadEncryptedFile: vi.fn(),
-  createFetchBlossomTransport: vi.fn(() => ({ transport: true })),
+  deleteBlob: vi.fn(async () => {}),
+  createBlossomAuthorization: vi.fn(async () => 'Nostr auth'),
+  createFetchBlossomTransport: vi.fn(() => ({ delete: driveMocks.deleteBlob })),
 }))
 
 vi.mock('@formstr/drive-sdk', () => driveMocks)
@@ -19,6 +21,7 @@ const signer: ProtocolSigner = {
 }
 
 beforeEach(() => {
+  driveMocks.deleteBlob.mockClear()
   driveMocks.encryptFile.mockReset()
   driveMocks.uploadEncryptedFile.mockReset()
   driveMocks.encryptFile.mockResolvedValue({
@@ -61,13 +64,14 @@ describe('buildImetaTag', () => {
 
 describe('uploadMailAttachments', () => {
   it('encrypts, uploads to every selected server, and builds one imeta per file', async () => {
-    const tags = await uploadMailAttachments(
+    const uploaded = await uploadMailAttachments(
       [{ filename: 'notes.txt', contentType: 'text/plain', data: new Uint8Array([1, 2, 3]) }],
       { servers: ['https://blossom.example', 'https://backup.example'], signer },
     )
 
-    expect(tags).toHaveLength(1)
-    expect(tags[0]).toContain('url https://blossom.example/' + 'b'.repeat(64))
+    expect(uploaded).toHaveLength(1)
+    expect(uploaded[0].servers).toEqual(['https://blossom.example', 'https://backup.example'])
+    expect(buildImetaTag(uploaded[0])).toContain('url https://blossom.example/' + 'b'.repeat(64))
     expect(driveMocks.uploadEncryptedFile).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -118,6 +122,25 @@ describe('uploadMailAttachments', () => {
       },
       { index: 1, total: 1, filename: 'notes.txt', phase: 'done' },
     ])
+  })
+
+  it('removes blobs from every server when cancelled mid-upload', async () => {
+    const abort = new AbortController()
+    driveMocks.uploadEncryptedFile.mockImplementation(async () => {
+      abort.abort()
+      throw abort.signal.reason
+    })
+    await expect(
+      uploadMailAttachments(
+        [{ filename: 'a.txt', contentType: 'text/plain', data: new Uint8Array([1]) }],
+        {
+          servers: ['https://blossom.example', 'https://backup.example'],
+          signer,
+          signal: abort.signal,
+        },
+      ),
+    ).rejects.toThrow(/aborted/i)
+    await vi.waitFor(() => expect(driveMocks.deleteBlob).toHaveBeenCalledTimes(2))
   })
 
   it('fails clearly when no attachment server is configured', async () => {
