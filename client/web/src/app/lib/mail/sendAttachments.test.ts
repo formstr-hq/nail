@@ -2,6 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { existsSync } from 'node:fs'
 import { nip19 } from 'nostr-tools'
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
 import { keySigner, unwrapAndVerify } from '@protocol'
@@ -238,7 +239,7 @@ describe('send with attachments', () => {
     const links = [...doc.querySelectorAll('a')]
     expect(doc.body.textContent).toContain('Hi <Bob> & co,')
     expect(links[0].getAttribute('href')).toBe('https://example.org/?a=1&b=2')
-    expect(links[1].textContent).toBe('report.pdf')
+    expect(links[1].querySelector('b')!.textContent).toBe('report.pdf')
     expect(decodeShareLink(links[1].getAttribute('href')!)).not.toBeNull()
     expect(parsed.text).toContain(links[1].getAttribute('href')!)
   })
@@ -249,6 +250,17 @@ describe('send with attachments', () => {
     ])
     expect(html).toMatch(/^<html><body><p>Hi<\/p>[\s\S]*<\/table>\n<\/body><\/html>$/)
     expect(html).toContain('&lt;i&gt;.pdf')
+  })
+
+  it('brands the links, with a logo file that exists and a name that needs no image', () => {
+    const html = htmlWithLinks('<p>Hi</p>', [
+      { filename: 'a.pdf', size: 3, url: 'https://drive.formstr.app/#shared=x&k=y' },
+    ])
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const logo = new URL(doc.querySelector('img')!.getAttribute('src')!)
+    expect(logo.origin).toBe('https://mailstr.app')
+    expect(existsSync(`public${logo.pathname}`)).toBe(true)
+    expect(doc.querySelector('table')!.textContent).toContain('Mailstr')
   })
 
   describe('with PGP', () => {
