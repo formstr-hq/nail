@@ -69,6 +69,29 @@ export function buildImetaTag(meta: UploadedAttachmentMeta): string[] {
   ]
 }
 
+/**
+ * Stand-in for a file that is not uploaded yet, as long as the real one will
+ * be, so the message size can be checked before uploading anything.
+ */
+export function placeholderUpload(
+  attachment: PendingAttachment,
+  servers: readonly string[],
+): UploadedAttachment {
+  const hash = '0'.repeat(64)
+  const longest = servers.reduce((a, b) => (b.length > a.length ? b : a), '')
+  return {
+    url: `${longest}/${hash}`,
+    filename: attachment.filename.trim() || 'attachment',
+    contentType: attachment.contentType.trim() || 'application/octet-stream',
+    encryptionKey: hash,
+    blobHash: hash,
+    unencryptedFileHash: hash,
+    size: attachment.data.byteLength,
+    chunkSize: 0,
+    servers: [...servers],
+  }
+}
+
 function signerFor(protocolSigner: ProtocolSigner): FileSigner {
   let pubkeyPromise: Promise<string> | undefined
   const getPublicKey = () => (pubkeyPromise ??= protocolSigner.getPublicKey())

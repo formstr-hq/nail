@@ -26,6 +26,7 @@ import { buildWraps } from './send'
 import { generateKeySet, decryptMessage, parsePgpMessage } from '@/app/lib/pgp/openpgp'
 import { addToKeyring } from '@/app/lib/pgp/keyring'
 import { htmlWithLinks } from './attachmentShare'
+import { MAX_WRAP_EVENT_BYTES } from './wrapSize'
 import { decodeShareLink, decryptWithKeys, deriveBlobKey } from '@formstr/drive-sdk'
 
 const BRIDGE_SK = generateSecretKey()
@@ -170,6 +171,35 @@ describe('send with attachments', () => {
     })
     expect(tooBig.errors[0]).toMatch(/up to 100/i)
     expect(uploadMocks.uploadMailAttachments).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a long text to an external address', 'b@example.org', 15_000, 1],
+    ['many files to an external address', 'b@example.org', 20, 60],
+    ['many files to a Mailstr address', `${BOB_NPUB}@mailstr.app`, 20, 200],
+  ])('refuses %s before uploading, because relays would', async (_name, to, chars, files) => {
+    const { wraps, errors } = await buildWraps({
+      ...base,
+      to: [to],
+      body: 'x'.repeat(chars),
+      attachments: Array.from({ length: files }, () => base.attachments[0]),
+    })
+    expect(wraps).toEqual([])
+    expect(errors[0]).toMatch(/too long to send with its attachments/i)
+    expect(uploadMocks.uploadMailAttachments).not.toHaveBeenCalled()
+    expect(relayMocks.publish).not.toHaveBeenCalled()
+  })
+
+  it('sends a fairly long text with a file, under the relay size cap', async () => {
+    const { wraps, errors } = await buildWraps({
+      ...base,
+      to: ['b@example.org'],
+      body: 'x'.repeat(8_000),
+    })
+    expect(errors).toEqual([])
+    for (const wrap of wraps) {
+      expect(JSON.stringify(wrap).length).toBeLessThanOrEqual(MAX_WRAP_EVENT_BYTES)
+    }
   })
 
   it('removes the uploaded files when the link cannot be published', async () => {

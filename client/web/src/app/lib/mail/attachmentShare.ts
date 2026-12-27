@@ -95,6 +95,22 @@ export async function shareAttachments(
   return shared
 }
 
+/** Links as long as the real ones, without publishing anything. */
+export async function placeholderShares(
+  files: readonly UploadedAttachment[],
+  senderPubkey: string,
+): Promise<SharedAttachment[]> {
+  const { encodeShareLink } = await import('@formstr/drive-sdk')
+  const url = encodeShareLink({
+    pubkey: '0'.repeat(64),
+    d: `s-${'0'.repeat(16)}`,
+    relays: await fetchDmRelays(senderPubkey),
+    secretKeyHex: '0'.repeat(64),
+    baseUrl: DRIVE_SHARE_BASE_URL,
+  })
+  return files.map((f) => ({ filename: singleLine(f.filename), size: f.size, url }))
+}
+
 const INTRO = 'Encrypted attachments. Open a link to download the file:'
 
 /** The plain-text body with the links as lines at the end. */

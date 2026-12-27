@@ -18,6 +18,7 @@ import {
   attachmentLimitError,
   buildImetaTag,
   deleteUploadedBlobs,
+  placeholderUpload,
   uploadMailAttachments,
   type UploadedAttachment,
   type AttachmentUploadProgress,
@@ -26,9 +27,12 @@ import {
 import {
   bodyWithLinks,
   htmlWithLinks,
+  placeholderShares,
   plainTextToHtml,
   shareAttachments,
+  type SharedAttachment,
 } from './attachmentShare'
+import { MAX_WRAP_EVENT_BYTES, wrapEventSize } from './wrapSize'
 import { resolveRecipients, type ResolveContext } from './resolve'
 import type { MailAddress } from '@/app/types/mail'
 import type { PgpSettings } from '@/app/lib/pgp/keyring'
@@ -311,20 +315,28 @@ export async function buildWraps(
   const targets: string[] = []
   let attachmentTags: string[][] = []
 
+  const rumorFor = (
+    recipientPubkey: string,
+    wrapSecret: Uint8Array,
+    deliverTo?: string[],
+    rfcOverride?: string,
+  ) =>
+    buildMailRumor({
+      senderPubkey,
+      recipientPubkey,
+      rfc2822: rfcOverride ?? content,
+      deliverTo,
+      wrapSecret,
+      // The bridge delivers links, so it has no use for the file keys.
+      extraTags: deliverTo ? [] : attachmentTags,
+    })
+
   const add = async (recipientPubkey: string, deliverTo?: string[], rfcOverride?: string) => {
     // One ephemeral key per wrap, generated first and shared between the rumor
     // (WRAP_KEY_TAG — what makes the recipient's "delete forever" real) and the
     // wrap signature. Splitting them hands the recipient a useless key.
     const ephemeralSk = generateSecretKey()
-    const rumor = buildMailRumor({
-      senderPubkey,
-      recipientPubkey,
-      rfc2822: rfcOverride ?? content,
-      deliverTo,
-      wrapSecret: ephemeralSk,
-      // The bridge delivers links, so it has no use for the file keys.
-      extraTags: deliverTo ? [] : attachmentTags,
-    })
+    const rumor = rumorFor(recipientPubkey, ephemeralSk, deliverTo, rfcOverride)
     wraps.push(await sealAndWrap(rumor, recipientPubkey, signer, { ephemeralSk }))
     targets.push(recipientPubkey)
   }
@@ -456,6 +468,60 @@ export async function buildWraps(
     }
   }
 
+  const pgpRfcFor = (address: string) =>
+    pgpKeyed.has(address.trim().toLowerCase()) ? pgpRfc : undefined
+
+  /** The external copy of a message with attachments: links in the body. */
+  const linkedRfc = async (shared: SharedAttachment[]): Promise<string> => {
+    const linkedBody = bodyWithLinks(params.body, shared)
+    if (encryptToRfc) return encryptToRfc(linkedBody)
+    return bytesToMessageString(
+      new TextEncoder().encode(
+        buildRfc2822({
+          ...rfcParams,
+          body: linkedBody,
+          bodyHtml: htmlWithLinks(params.bodyHtml ?? plainTextToHtml(params.body), shared),
+        }),
+      ),
+    )
+  }
+
+  // Attachments make every copy bigger: tags for Nostr recipients, links (and
+  // the text a second time, as HTML) for external ones. Relays refuse events
+  // over a size cap, so measure each copy with stand-ins of the right length
+  // before uploading.
+  if (attachmentList.length) {
+    const standIns = attachmentList.map((a) => placeholderUpload(a, attachmentServers))
+    attachmentTags = standIns.map(buildImetaTag)
+    const wrapSecret = generateSecretKey()
+    const sizes = [
+      ...nostrTargets.map((r) =>
+        wrapEventSize(
+          rumorFor(r.pubkey, wrapSecret, undefined, pgpRfcFor(r.headerAddress)),
+          r.pubkey,
+        ),
+      ),
+      wrapEventSize(rumorFor(senderPubkey, wrapSecret, undefined, pgpRfc), senderPubkey),
+    ]
+    if (legacy.length && ctx.bridgePubkey) {
+      const rfc = await linkedRfc(await placeholderShares(standIns, senderPubkey))
+      sizes.push(
+        wrapEventSize(rumorFor(ctx.bridgePubkey, wrapSecret, legacy, rfc), ctx.bridgePubkey),
+      )
+    }
+    if (Math.max(...sizes) > MAX_WRAP_EVENT_BYTES) {
+      return {
+        wraps: [],
+        targets: [],
+        errors: [
+          'This message is too long to send with its attachments. ' +
+            'Shorten the text (including any quoted reply), attach fewer files, ' +
+            'or send the files in a separate message.',
+        ],
+      }
+    }
+  }
+
   let uploaded: UploadedAttachment[] = []
   try {
     if (attachmentList.length) {
@@ -469,8 +535,7 @@ export async function buildWraps(
     }
 
     for (const r of nostrTargets) {
-      const rfc = pgpKeyed.has(r.headerAddress.trim().toLowerCase()) ? pgpRfc : undefined
-      await add(r.pubkey, undefined, rfc)
+      await add(r.pubkey, undefined, pgpRfcFor(r.headerAddress))
     }
 
     if (legacy.length && ctx.bridgePubkey) {
@@ -478,17 +543,9 @@ export async function buildWraps(
       let linkedPgpRfc = pgpRfc
       if (uploaded.length) {
         const shared = await shareAttachments(uploaded, { senderPubkey, signal: params.signal })
-        const linkedBody = bodyWithLinks(params.body, shared)
-        if (encryptToRfc) linkedPgpRfc = await encryptToRfc(linkedBody)
-        else linkedContent = bytesToMessageString(
-          new TextEncoder().encode(
-            buildRfc2822({
-              ...rfcParams,
-              body: linkedBody,
-              bodyHtml: htmlWithLinks(params.bodyHtml ?? plainTextToHtml(params.body), shared),
-            }),
-          ),
-        )
+        const rfc = await linkedRfc(shared)
+        if (encryptToRfc) linkedPgpRfc = rfc
+        else linkedContent = rfc
       }
 
       // MIXED encryption for legacy recipients: those we hold a key for ride the
