@@ -18,7 +18,8 @@ Outputs:
   client/android/.../res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png
                                                                ic_launcher_round.png
   client/android/.../res/drawable-v24/ic_launcher_foreground.xml
-  client/web/public/favicon.svg      (in-app mark; nothing else consumes a raster)
+  client/web/public/favicon.svg      (in-app mark)
+  client/web/public/email-logo.png   (logo in emails to external recipients)
 
 Run: python3 scripts/render-app-icon.py
 """
@@ -183,6 +184,27 @@ def emit_favicon_svg() -> None:
     print(f"   favicon            →  {out.relative_to(REPO)}")
 
 
+def emit_email_logo() -> None:
+    """Write the logo shown in emails to recipients outside Mailstr.
+
+    A PNG because mail clients do not show SVG. Same crop and rounded corners as
+    the favicon. Drawn large and scaled down, since PIL does not antialias.
+    Sent emails point at this file, so keep its name and location.
+    """
+    size, scale = 96, 8
+    unit = size * scale / 68  # the favicon's 68-unit window, at (24, 14)
+    art = render(round(108 * unit))
+    left, top = round(24 * unit), round(14 * unit)
+    big = size * scale
+    tile = art.crop((left, top, left + big, top + big))
+    mask = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1), radius=14 * unit, fill=255)
+    tile.putalpha(mask)
+    out = REPO / "client" / "web" / "public" / "email-logo.png"
+    tile.resize((size, size), Image.LANCZOS).save(out, optimize=True)
+    print(f"   email logo         →  {out.relative_to(REPO)}")
+
+
 def emit_foreground_vector() -> None:
     """Write the adaptive-icon foreground drawable from the same geometry."""
     env = (
@@ -288,6 +310,7 @@ def main() -> None:
         print(f"   splash   {w:>4}×{h:<4}  →  {splash.relative_to(RES)}")
 
     emit_favicon_svg()
+    emit_email_logo()
 
 
 if __name__ == "__main__":

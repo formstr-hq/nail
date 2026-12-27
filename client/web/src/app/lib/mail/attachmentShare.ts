@@ -142,23 +142,44 @@ export function plainTextToHtml(text: string): string {
   return `<div>${inner}</div>`
 }
 
-/** The message with a list of download links. Inline styles only: Gmail and
- *  others strip stylesheets, and no images, which clients block by default. */
+/** Always the public site, even from staging or the phone app: recipients load
+ *  it from their inbox. Made by scripts/render-app-icon.py. */
+const LOGO_URL = 'https://mailstr.app/email-logo.png'
+
+/**
+ * The message with a Mailstr-branded box of download links. Tables, `bgcolor`
+ * and inline styles only, because mail clients strip stylesheets. The name is
+ * text, so the box still says Mailstr when a client blocks the logo. Each URL
+ * appears once: it is long, and the whole message has to fit in one event.
+ */
 export function htmlWithLinks(html: string, files: readonly SharedAttachment[]): string {
+  const table = 'table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
   const items = files.map(
     (f) =>
-      `<p style="margin:0 0 8px"><a href="${escapeHtml(f.url)}"><b>${escapeHtml(f.filename)}</b></a> ` +
-      `(${formatSize(f.size)})</p>`,
+      '<tr><td style="padding:0 20px 8px">' +
+      `<${table} bgcolor="#f4f4f3" style="border-radius:8px"><tr><td style="padding:12px 14px">` +
+      `<a href="${escapeHtml(f.url)}" style="display:block;color:#0b0b0c;text-decoration:none;word-break:break-word">` +
+      `<b>${escapeHtml(f.filename)}</b><br>` +
+      `<span style="font-size:13px;color:#66645f">${formatSize(f.size)} &middot; ` +
+      '<span style="color:#c62a2f;text-decoration:underline">Download</span></span></a>' +
+      '</td></tr></table></td></tr>',
   )
   const box = [
     '<br>',
-    '<table role="presentation" cellpadding="12" cellspacing="0" style="border:1px solid #cccccc"><tr><td>',
-    '<p style="margin:0 0 8px"><b>Encrypted attachments</b></p>',
+    `<${table} bgcolor="#ffffff" style="max-width:520px;border:1px solid #dddcd9;border-radius:12px;` +
+      'font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.45;color:#0b0b0c">',
+    '<tr><td style="padding:18px 20px 14px">' +
+      '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>' +
+      `<td width="40"><img src="${LOGO_URL}" width="40" height="40" alt="" style="display:block;border:0"></td>` +
+      '<td style="padding-left:12px"><b style="font-size:17px">Mailstr</b><br>' +
+      '<span style="font-size:13px;color:#66645f">Encrypted attachments</span></td>' +
+      '</tr></table></td></tr>',
     ...items,
-    '<p style="margin:0;font-size:12px">These files are encrypted by Mailstr. ' +
-      'Open a link to decrypt and download the file. No account is needed, ' +
-      'and anyone with a link can open its file.</p>',
-    '</td></tr></table>',
+    '<tr><td style="padding:8px 20px 18px;font-size:12px;color:#66645f">' +
+      'Sent with <a href="https://mailstr.app/" style="color:#0b0b0c">Mailstr</a>, which encrypts attachments. ' +
+      'Download links open <b>drive.formstr.app</b>, where the file is decrypted. ' +
+      'You never need an account or a password. Anyone with a link can open its file.</td></tr>',
+    '</table>',
   ].join('\n')
   // Inside the document when the message is a complete one, else at the end.
   const end = html.toLowerCase().lastIndexOf('</body>')

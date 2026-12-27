@@ -501,6 +501,9 @@ test.describe('server choices and attachments', () => {
             route.fulfill({ status: 200, contentType: 'text/html', body: 'drive' }),
           )
         }
+        await inboxContext.route('https://mailstr.app/email-logo.png', (route) =>
+          route.fulfill({ path: 'public/email-logo.png' }),
+        )
         await inboxContext.route('https://inbox.example/**', (route) =>
           route.fulfill({
             status: 200,
@@ -513,6 +516,9 @@ test.describe('server choices and attachments', () => {
         )
         await inbox.goto('https://inbox.example/')
         await expect(inbox.getByText('Encrypted attachments')).toBeVisible()
+        await expect
+          .poll(() => inbox.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth))
+          .toBeGreaterThan(0)
         await pause(inbox, 2500)
         await shot(inbox, '13-external-email')
         await inbox.getByRole('link', { name: 'quarterly-report.txt' }).click()
