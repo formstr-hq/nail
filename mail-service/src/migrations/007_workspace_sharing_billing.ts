@@ -1,20 +1,22 @@
 import type { Knex } from "knex";
 
 /**
- * Workspace sharing and domain-scoped billing.
+ * Workspace sharing and domain-scoped billing — schema only.
  *
  * - An address may have several active holders. The one-live-holder index is
  *   replaced by one live row per (address, holder), plus one public holder
  *   per address for NIP-05 and WKD.
  * - Member seats and address credits are counted per domain. A member seat
  *   includes two address credits; packs add more. The owner-level seat pool
- *   is removed.
+ *   is kept as `legacy_seat_pools` for the data backfill and parity scripts;
+ *   no code reads it for entitlement decisions.
  * - Each domain has a one-year term. The first payment starts it; a member
  *   add beyond the prepaid seats is charged pro rata by the backend.
  *
- * The backfill is deliberately conservative: existing active addresses keep
- * resolving, and each domain gets enough permanent credits to cover the
- * addresses it already has.
+ * No data is backfilled or modified here. After applying this migration run:
+ *
+ *   pnpm backfill:workspace        # idempotent data backfill
+ *   pnpm parity:workspace          # data parity check, exits non-zero on diffs
  */
 export async function up(knex: Knex): Promise<void> {
   // ---------------------------------------------------------------- holders
@@ -28,27 +30,6 @@ export async function up(knex: Knex): Promise<void> {
   await knex.raw(
     "create unique index address_holders_one_public on address_holders (address_id) where is_public and status = 'active'",
   );
-
-  // The public holder is the address's NIP-05 identity: prefer the holder
-  // whose member row already names this address as its primary, else the
-  // oldest live holder.
-  await knex.raw(`
-    update address_holders h
-    set is_public = true
-    where h.status = 'active'
-      and h.id = (
-        select h2.id
-        from address_holders h2
-        left join workspace_members m
-          on m.id = h2.member_id
-         and m.address_id = h2.address_id
-         and m.status <> 'revoked'
-        where h2.address_id = h.address_id
-          and h2.status = 'active'
-        order by (m.id is not null) desc, h2.created_at asc, h2.id asc
-        limit 1
-      )
-  `);
 
   // ---------------------------------------------------------------- members
   await knex.raw("alter table workspace_members drop constraint workspace_members_status");
@@ -71,33 +52,6 @@ export async function up(knex: Knex): Promise<void> {
     t.integer("member_seats_total").notNullable().defaultTo(0);
     t.integer("address_pack_credits").notNullable().defaultTo(0);
   });
-
-  // Old per-domain counters become member-seat counters. A verified active
-  // domain starts its term at migration time; the backend can replace this
-  // with the first paid order date when it has that history.
-  await knex("domains").update({
-    member_seats_total: knex.raw("coalesce(seats_total, 0)"),
-  });
-  await knex.raw(`
-    update domains
-    set term_started_at = now(),
-        term_expires_at = now() + interval '1 year'
-    where status = 'active' and verified_at is not null
-      and term_expires_at is null
-  `);
-  await knex.raw(`
-    update domains d
-    set address_pack_credits = greatest(
-      0,
-      (select count(*) from addresses a where a.domain_id = d.id and a.status = 'active')
-      - 2 * (select count(*) from workspace_members m where m.domain_id = d.id and m.status = 'active')
-    )
-  `);
-  await knex.raw(`
-    update domains d
-    set seats_used = (select count(*) from workspace_members m where m.domain_id = d.id and m.status = 'active'),
-        seats_total = d.member_seats_total
-  `);
 
   // ---------------------------------------------------------------- credits
   await knex.schema.createTable("domain_term_credits", (t) => {
@@ -133,23 +87,18 @@ export async function up(knex: Knex): Promise<void> {
     t.check("quantity > 0", [], "address_pack_credits_positive");
   });
 
-  // The owner-level pool is gone. A fresh empty table keeps rollback exports
-  // simple; nothing reads it for entitlement decisions.
-  await knex.schema.dropTableIfExists("seat_pools");
+  // Preserve the old owner-level pool as read-only legacy input for the
+  // backfill/parity scripts. Entitlement code never reads it. It can be
+  // dropped in a later cleanup migration once the rollout is complete.
+  if (await knex.schema.hasTable("seat_pools")) {
+    await knex.schema.renameTable("seat_pools", "legacy_seat_pools");
+  }
 }
 
 export async function down(knex: Knex): Promise<void> {
   await knex.schema.dropTableIfExists("address_pack_credits");
   await knex.schema.dropTableIfExists("member_seat_credits");
   await knex.schema.dropTableIfExists("domain_term_credits");
-
-  await knex.schema.createTable("seat_pools", (t) => {
-    t.text("owner_pubkey").primary();
-    t.integer("seats_total").notNullable().defaultTo(0);
-    t.integer("seats_used").notNullable().defaultTo(0);
-    t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-    t.timestamp("updated_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-  });
 
   await knex.schema.alterTable("domains", (t) => {
     t.dropColumn("address_pack_credits");
@@ -163,33 +112,31 @@ export async function down(knex: Knex): Promise<void> {
     t.dropColumn("reserved_until");
     t.dropColumn("order_ref");
   });
-  await knex.raw("update workspace_members set status = 'revoked' where status = 'expired'");
   await knex.raw("alter table workspace_members drop constraint workspace_members_status");
+  // NOT VALID: rolling back the schema must not rewrite expired member rows.
+  // New rows still have to satisfy the pre-007 status set.
   await knex.raw(
-    "alter table workspace_members add constraint workspace_members_status check (status in ('invited','active','revoked'))",
+    "alter table workspace_members add constraint workspace_members_status check (status in ('invited','active','revoked')) not valid",
   );
 
   await knex.raw("drop index if exists address_holders_one_public");
   await knex.raw("drop index if exists address_holders_live_holder");
-  // A rollback cannot represent several live holders. Keep the public one (or
-  // the oldest) and revoke the rest, so the old one-live index can be rebuilt.
+  // Restoring the old one-live-holder index is only possible when no address
+  // has multiple active holders. Never rewrite holder rows inside a migration:
+  // if duplicates exist, keep rolling back the schema and warn.
   await knex.raw(`
-    update address_holders h
-    set status = 'revoked', is_public = false, revoked_at = now(), updated_at = now()
-    where h.status = 'active'
-      and h.id <> (
-        select h2.id
-        from address_holders h2
-        where h2.address_id = h.address_id
-          and h2.status = 'active'
-        order by h2.is_public desc, h2.id asc
-        limit 1
-      )
+    do $$
+    begin
+      execute 'create unique index address_holders_one_live on address_holders (address_id) where status = ''active''';
+    exception when unique_violation then
+      raise notice 'address_holders_one_live not recreated: multiple active holders exist; collapse holders before using the old schema';
+    end $$
   `);
   await knex.schema.alterTable("address_holders", (t) => {
     t.dropColumn("is_public");
   });
-  await knex.raw(
-    "create unique index address_holders_one_live on address_holders (address_id) where status = 'active'",
-  );
+
+  if ((await knex.schema.hasTable("legacy_seat_pools")) && !(await knex.schema.hasTable("seat_pools"))) {
+    await knex.schema.renameTable("legacy_seat_pools", "seat_pools");
+  }
 }

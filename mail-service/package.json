@@ -10,6 +10,8 @@
     "migrate": "tsx --env-file-if-exists=.env src/migrate.ts",
     "import:legacy": "tsx --env-file-if-exists=.env src/import/cli.ts",
     "export:legacy": "tsx --env-file-if-exists=.env src/import/export-cli.ts",
+    "backfill:workspace": "tsx --env-file-if-exists=.env src/backfill/workspace-cli.ts",
+    "parity:workspace": "tsx --env-file-if-exists=.env src/backfill/workspace-parity-cli.ts",
     "parity": "tsx --env-file-if-exists=.env src/parity/cli.ts",
     "nip98": "tsx src/tools/nip98-header.ts",
     "test": "vitest run"

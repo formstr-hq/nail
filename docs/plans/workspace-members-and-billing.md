@@ -184,13 +184,17 @@ The backend needs two products: a member seat and an address pack, both tied to 
 
 ## 5. Migration
 
-1. **Addresses:** drop the one-live index, add the `(address_id, pubkey)` index and `is_public`, and backfill.
-2. **Member seats:** old per-domain `domains.seats_total` becomes `domains.member_seats_total`. Old `domains.seats_used` is replaced by the count of active members on the domain. If the old owner pool (`seat_pools.seats_total`) is larger than the sum of the per-domain totals, distribute the difference to domains that have active addresses, then to the oldest domain, so no paid seat is lost.
-3. **Address credits:** for each domain, set `domains.address_pack_credits` to `max(0, active_addresses - 2 × active_members)`. This keeps every existing address inside the domain's capacity. Do not grant credits for revoked addresses.
-4. **Terms:** set `term_started_at` and `term_expires_at` from the backend's first paid order for the domain. If that history is not available, start the term at migration time and expire it one year later. Existing members become active with the domain term.
-5. **Roles:** no data change is required to allow several owners. Update the management checks to use `workspace_members.role` instead of `domains.owner_pubkey`.
+The schema migration (`mail-service` migration 007) only changes schema; it does not update, backfill or rewrite data. It renames the old owner-level `seat_pools` table to `legacy_seat_pools` so the data scripts can still read it.
+
+Data changes are done separately by an idempotent backfill script (`pnpm backfill:workspace` / `node dist/backfill/workspace-cli.js`), safe to re-run at any time:
+
+1. **Addresses:** mark one active holder per address as `is_public`, preferring the holder whose member row names the address as its primary, else the oldest active holder.
+2. **Member seats:** carry old per-domain `domains.seats_total` into `domains.member_seats_total`. If an old owner pool (`legacy_seat_pools.seats_total`) is larger than the sum of that owner's per-domain totals, distribute the difference to a domain the owner has with active addresses, else the oldest domain, so no paid seat is lost. Keep the legacy `seats_total` / `seats_used` mirrors in step.
+3. **Address credits:** give each domain enough permanent `domains.address_pack_credits` so existing active addresses fit: `max(0, active_addresses - 2 × active_members)`. Never lower existing credits; revoked addresses do not count.
+4. **Terms:** for active verified domains that have no term, set `term_started_at` and `term_expires_at` one year later. Domains with a term keep it.
+5. **Roles:** no data change is required to allow several owners. Management checks use `workspace_members.role` instead of `domains.owner_pubkey`.
 6. **Audit:** keep old `seat_credits` rows as history. New orders go to the new credit tables.
-7. **Recount:** run one recount after the migration and record the numbers in the deployment notes.
+7. **Parity:** run `pnpm parity:workspace` / `node dist/backfill/workspace-parity-cli.js` after the backfill. It checks public holder counts and choice, domain term and counter consistency, address credit capacity, and conservation of the old owner pool, and exits non-zero on any difference. Record the counts in the deployment notes.
 
 ## 6. Rollout
 

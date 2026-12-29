@@ -132,6 +132,9 @@ Not here yet: PGP key sharing for workspace addresses (a later step).
 - `import_runs`: every import, with its report; the directory serves only
   after one has succeeded. `legacy_id` / `legacy_nip05_id` link rows to the
   backend rows they came from.
+- `legacy_seat_pools`: the old owner-level pool, kept only as input for the
+  migration 007 data backfill and parity scripts; entitlement code does not
+  read it.
 
 ## Importing from the backend
 
@@ -253,6 +256,18 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    curl -s -i localhost:5070/health              # 503 {"ok":false,"ready":false}
    ```
 
+   Upgrading an existing database to migration 007: the schema migration is
+   schema-only. After it has run, run the idempotent data backfill and the data
+   parity check once:
+
+   ```sh
+   docker exec mail-service node dist/backfill/workspace-cli.js
+   docker exec mail-service node dist/backfill/workspace-parity-cli.js
+   ```
+
+   Both are safe to repeat; parity exits non-zero if any public holder, domain
+   term/counter, address credit or legacy seat-pool invariant is wrong.
+
 4. **Import** (read-only on the backend; safe to repeat):
 
    ```sh
@@ -338,9 +353,11 @@ pnpm install
 pnpm dev                # loads .env, applies migrations, listens on :5070
 ```
 
-`pnpm dev`, `pnpm migrate`, `pnpm import:legacy` and `pnpm parity` all load
-`.env` when it exists. Migrations are additive and run on start
-(`pnpm migrate` / `pnpm migrate down` run them by hand).
+`pnpm dev`, `pnpm migrate`, `pnpm backfill:workspace`, `pnpm parity:workspace`,
+`pnpm import:legacy` and `pnpm parity` all load `.env` when it exists.
+Migrations are schema-only and run on start (`pnpm migrate` / `pnpm migrate down`
+run them by hand); migration 007's data backfill and parity check are separate
+scripts (`pnpm backfill:workspace`, `pnpm parity:workspace`).
 
 ## Tests
 
