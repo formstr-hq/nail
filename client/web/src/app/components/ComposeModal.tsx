@@ -18,6 +18,7 @@ import {
 import type { ResolveContext } from '@/app/lib/mail/resolve'
 import type { Draft } from '@/app/lib/mail/draft'
 import { useContacts } from '@/app/hooks/useContacts'
+import { useIsDesktop } from '@/app/hooks/useIsDesktop'
 import { useComposerEncryption, noEncryptReason } from '@/app/hooks/compose/useComposerEncryption'
 import { useAttachmentServers } from '@/app/hooks/compose/useAttachmentServers'
 import { useRecipientAutocomplete } from '@/app/hooks/compose/useRecipientAutocomplete'
@@ -86,6 +87,7 @@ export function ComposeModal({
   const { settings } = useSettingsStore()
   const inboxFilter = useMailStore((s) => s.inboxFilter)
   const contacts = useContacts(selfAddresses)
+  const isDesktop = useIsDesktop()
 
   // The signature is a stored setting that nothing used to apply. Prefilling
   // it rather than appending at send time means the sender can see and edit
@@ -403,6 +405,9 @@ export function ComposeModal({
   }
 
   const canSend = Boolean(to.trim()) && Boolean(fromAddress) && !sending
+  // Phones put Send in the top bar (Gmail-style) so the keyboard never hides
+  // it; desktop keeps it in the footer next to From and the lock.
+  const sendInHeader = !isDesktop
 
   return (
     <div
@@ -432,6 +437,7 @@ export function ComposeModal({
           isReply={Boolean(draft?.inReplyTo)}
           onMinimize={() => setMinimized(true)}
           onClose={requestClose}
+          send={sendInHeader ? { sending, canSend, onSend: handleSend } : undefined}
         />
 
         {confirmingDiscard && (
@@ -600,6 +606,7 @@ export function ComposeModal({
           canSend={canSend}
           onSend={handleSend}
           onAddAttachments={() => fileInputRef.current?.click()}
+          showSend={!sendInHeader}
         />
       </div>
     </div>

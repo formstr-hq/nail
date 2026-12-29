@@ -1,5 +1,5 @@
 import { Button, IconButton } from '@/app/components/ui/Button'
-import { XIcon, MinimizeIcon, ExpandIcon } from '@/app/components/ui/icons'
+import { XIcon, MinimizeIcon, ExpandIcon, SendIcon } from '@/app/components/ui/icons'
 
 /** The docked-pill form the composer takes when minimized on desktop. */
 export function ComposerMinimized({
@@ -25,15 +25,19 @@ export function ComposerMinimized({
   )
 }
 
-/** Title bar: reply/new label plus minimize and close. */
+/** Title bar: reply/new label plus minimize and close. On phones it also
+ *  carries Send (pass `send`), Gmail-style: a Send button in the footer sits
+ *  behind the soft keyboard while typing, the top bar never does. */
 export function ComposerHeader({
   isReply,
   onMinimize,
   onClose,
+  send,
 }: {
   isReply: boolean
   onMinimize: () => void
   onClose: () => void
+  send?: { sending: boolean; canSend: boolean; onSend: () => void }
 }) {
   return (
     <div className="flex items-center gap-1 border-b border-border px-3 py-2">
@@ -44,6 +48,15 @@ export function ComposerHeader({
       <IconButton title="Close" onClick={onClose}>
         <XIcon className="h-4 w-4" />
       </IconButton>
+      {send && (
+        <IconButton
+          title={send.sending ? 'Sending…' : 'Send'}
+          onClick={send.onSend}
+          disabled={!send.canSend}
+        >
+          <SendIcon className={`h-4 w-4 ${send.sending ? 'animate-pulse' : ''}`} />
+        </IconButton>
+      )}
     </div>
   )
 }
