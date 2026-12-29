@@ -267,6 +267,7 @@ Prerequisites: the backend runs on the same host in Docker, on the external
 
    Both are safe to repeat; parity exits non-zero if any public holder, domain
    term/counter, address credit or legacy seat-pool invariant is wrong.
+   Full container deployment checklist: [`docs/plans/workspace-members-and-billing-deploy.md`](../docs/plans/workspace-members-and-billing-deploy.md).
 
 4. **Import** (read-only on the backend; safe to repeat):
 

@@ -203,6 +203,8 @@ Data changes are done separately by an idempotent backfill script (`pnpm backfil
 3. Billing terms, pro-rata quotes, the payment handoff, and renewal.
 4. Client billing and participants screens.
 
+Container deployment steps and verification commands: [workspace-members-and-billing-deploy.md](./workspace-members-and-billing-deploy.md).
+
 ## 7. Test plan
 
 ### Automated tests
@@ -289,12 +291,14 @@ PGP in workspaces is still being worked out, so it is not part of this plan. Two
 Implemented on branch `feat/workspace-many-to-many-billing` (nail) and
 `feat/workspace-member-seats-address-packs` (formstr-backend):
 
-- `mail-service`: migration 007 (many-to-many holders, one public holder,
-  domain terms, member seats, address credits), domain entitlement counts,
-  public-holder resolution, holder add/remove routes, co-owner authority,
-  domain-scoped storage grants named `workspace:{domain}-member-grant:`, the
-  internal term/member/reservation/address-pack routes, and the import/export
-  changes. The old owner-level `seat_pools` table is removed.
+- `mail-service`: schema-only migration 007 (many-to-many holders, one public
+  holder, domain terms, member seats, address credits), idempotent
+  `backfill:workspace` data script and `parity:workspace` check, domain
+  entitlement counts, public-holder resolution, holder add/remove routes,
+  co-owner authority, domain-scoped storage grants named
+  `workspace:{domain}-member-grant:`, the internal term/member/reservation/
+  address-pack routes, and the import/export changes. The old owner-level pool
+  is kept as `legacy_seat_pools` for the backfill/parity scripts.
 - `nostr-bridge`: the tenant resolver is consulted first for managed domains,
   inbound mail fans out to every holder, and sender authorization accepts any
   holder.
@@ -326,10 +330,11 @@ Not in this branch:
 
 - PGP key sharing for workspace addresses, as described in section 8.
 
-Checks run on 2026-12-24:
+Checks run on 2026-12-24 and updated 2026-12-29:
 
-- `mail-service`: `tsc --noEmit` clean; 161 tests pass against a disposable
-  Postgres.
+- `mail-service`: `tsc --noEmit` clean; 164 tests pass against a disposable
+  Postgres (including migration-007 schema-only, idempotent backfill and parity
+  tests).
 - `nostr-bridge`: `tsc --noEmit` reports only the existing `@formstr/drive-sdk`
   type errors; 206 tests pass. Two tooling tests need `pnpm`, which is not
   installed in this environment.
