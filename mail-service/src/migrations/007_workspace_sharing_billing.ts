@@ -52,9 +52,6 @@ export async function up(knex: Knex): Promise<void> {
     t.integer("aliases").notNullable().defaultTo(0);
     t.jsonb("cart");
     t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-    t.check("seats >= 0", [], "workspace_order_credits_seats");
-    t.check("aliases >= 0", [], "workspace_order_credits_aliases");
-    t.check("seats + aliases > 0", [], "workspace_order_credits_positive");
   });
 
   // Preserve the old owner-level pool as read-only legacy input for the
