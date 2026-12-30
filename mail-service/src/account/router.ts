@@ -12,13 +12,11 @@ import { getDkimDnsValue } from "./dkim.js";
 import { buildDnsRecords, newDnsToken } from "./dns.js";
 import { exposeId, idLookup } from "./ids.js";
 import {
-  consumeAddressCredit,
+  consumeAliasCredit,
   consumeMemberSeat,
-  domainEntitlements,
   domainSeats,
   ownerSeats,
   syncDomainCounters,
-  termActive,
 } from "./seats.js";
 import { domainGrantPrefix, reconcileMemberGrants, type StorageClient } from "./storage.js";
 import { heldNip05Rows, internalRouter, reservedByOther } from "./internal.js";
@@ -65,13 +63,11 @@ interface DomainRow {
   updated_at: Date;
   seats_total: number;
   seats_used: number;
-  term_started_at: Date | null;
-  term_expires_at: Date | null;
   member_seats_total: number;
-  address_pack_credits: number;
+  alias_credits_total: number;
 }
 
-/** A domain as the backend returns its row, plus the term. */
+/** A domain as the backend returns its row. */
 function domainJson(d: DomainRow) {
   return {
     id: exposeId(d.legacy_id, d.id),
@@ -85,12 +81,7 @@ function domainJson(d: DomainRow) {
     seats_total: d.seats_total,
     seats_used: d.seats_used,
     member_seats_total: d.member_seats_total,
-    address_pack_credits: d.address_pack_credits,
-    term: {
-      started_at: d.term_started_at ?? null,
-      expires_at: d.term_expires_at ?? null,
-      active: termActive(d.term_expires_at),
-    },
+    alias_credits_total: d.alias_credits_total,
   };
 }
 
@@ -407,10 +398,21 @@ export function accountRouter(
 
   router.get("/api/domains/mine", ...pre, auth, async (_req, res) => {
     try {
-      const owner: string = res.locals.pubkey;
+      const caller: string = res.locals.pubkey;
       const [domains, seats] = await Promise.all([
-        db("domains").where({ owner_pubkey: owner }).orderBy("id").select<DomainRow[]>("*"),
-        ownerSeats(db, owner),
+        db("domains as d")
+          .where((q) => {
+            q.where("d.owner_pubkey", caller).orWhereExists(
+              db("workspace_members as m")
+                .select(db.raw("1"))
+                .whereRaw("m.domain_id = d.id")
+                .where({ "m.pubkey": caller, "m.status": "active" })
+                .whereIn("m.role", ["owner", "admin"]),
+            );
+          })
+          .orderBy("d.id")
+          .select<DomainRow[]>("d.*"),
+        ownerSeats(db, caller),
       ]);
       const byDomain = new Map(seats.domains.map((d) => [d.domain, d]));
       res.json({
@@ -420,11 +422,10 @@ export function accountRouter(
             ...domainJson(d),
             ...(e
               ? {
-                  term: e.term,
                   member_seats: e.member_seats,
-                  addresses: e.addresses,
-                  members_to_renew: e.members_to_renew,
-                  seat_pool: { ...e.member_seats, domain_used: e.member_seats.used },
+                  aliases: e.aliases,
+                  first_purchase: e.first_purchase,
+                  seat_pool: { ...e.member_seats, domain_used: e.aliases.used },
                 }
               : {}),
           };
@@ -492,28 +493,20 @@ export function accountRouter(
       if (domain.status !== "active") {
         throw new Refuse(400, { error: `Domain is ${domain.status}; verify it before assigning addresses` });
       }
-      if (!termActive(domain.term_expires_at)) {
-        throw new Refuse(402, { error: "This domain's term is not active", code: "term_expired" });
-      }
       if (await resolveAddress(db, localPart, domain.domain)) throw new Refuse(409, { error: "Address is already taken" });
 
-      // Seat, address, member and link in one transaction. The domain row is
-      // locked, so two assignments cannot both pass the last seat or credit.
+      // Seat, alias, member and link in one transaction. The domain row is
+      // locked, so two assignments cannot both pass the last seat or alias.
       await db.transaction(async (trx) => {
         const existing = await memberOf(trx, domain.id, pubkey);
-        if (existing && existing.status === "invited" && existing.order_ref) {
-          throw new Refuse(409, { error: "This member has a pending payment", code: "payment_pending" });
-        }
         if (!existing || existing.status !== "active") {
           const seat = await consumeMemberSeat(trx, domain.id);
           if (seat === "full") throw new Refuse(402, { error: "No member seats available", code: "member_seats_exhausted" });
-          if (seat === "no-term") throw new Refuse(402, { error: "This domain's term is not active", code: "term_expired" });
           if (seat === "no-domain") throw new Refuse(404, { error: "Domain not found" });
         }
 
-        const credit = await consumeAddressCredit(trx, domain.id);
-        if (credit === "full") throw new Refuse(402, { error: "No address credits available", code: "address_credits_exhausted" });
-        if (credit === "no-term") throw new Refuse(402, { error: "This domain's term is not active", code: "term_expired" });
+        const credit = await consumeAliasCredit(trx, domain.id);
+        if (credit === "full") throw new Refuse(402, { error: "No aliases available", code: "alias_credits_exhausted" });
         if (credit === "no-domain") throw new Refuse(404, { error: "Domain not found" });
 
         const [address] = await trx("addresses")
@@ -530,8 +523,6 @@ export function accountRouter(
                 address_id: existing.address_id ?? address.id,
                 status: "active",
                 claimed_at: trx.fn.now(),
-                order_ref: null,
-                reserved_until: null,
                 updated_at: trx.fn.now(),
               });
           }
@@ -652,8 +643,6 @@ export function accountRouter(
           .update({
             status: "revoked",
             address_id: null,
-            order_ref: null,
-            reserved_until: null,
             revoked_at: trx.fn.now(),
             updated_at: trx.fn.now(),
           });
@@ -715,9 +704,6 @@ export function accountRouter(
       if (domain.status !== "active") {
         throw new Refuse(400, { error: `Domain is ${domain.status}; verify it before assigning addresses` });
       }
-      if (!termActive(domain.term_expires_at)) {
-        throw new Refuse(402, { error: "This domain's term is not active", code: "term_expired" });
-      }
       if (await resolveAddress(db, localPart, domain.domain)) throw new Refuse(409, { error: "Address is already taken" });
 
       const members: Array<{ id: number; pubkey: string }> = await db("workspace_members")
@@ -730,9 +716,8 @@ export function accountRouter(
       const memberByPubkey = new Map(members.map((m) => [m.pubkey, m.id]));
 
       await db.transaction(async (trx) => {
-        const credit = await consumeAddressCredit(trx, domain.id);
-        if (credit === "full") throw new Refuse(402, { error: "No address credits available", code: "address_credits_exhausted" });
-        if (credit === "no-term") throw new Refuse(402, { error: "This domain's term is not active", code: "term_expired" });
+        const credit = await consumeAliasCredit(trx, domain.id);
+        if (credit === "full") throw new Refuse(402, { error: "No aliases available", code: "alias_credits_exhausted" });
         if (credit === "no-domain") throw new Refuse(404, { error: "Domain not found" });
 
         const [address] = await trx("addresses")
@@ -771,9 +756,6 @@ export function accountRouter(
       if (!lookup) throw new Refuse(400, { error: "A valid address id is required" });
       const pubkey = String(req.body?.pubkey ?? "").trim().toLowerCase();
       if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
-      if (!termActive(domain.term_expires_at)) {
-        throw new Refuse(402, { error: "This domain's term is not active", code: "term_expired" });
-      }
 
       const address = await db("addresses")
         .where({ domain_id: domain.id, status: "active" })
@@ -906,9 +888,7 @@ export function accountRouter(
               seats_total: 0,
               seats_used: 0,
               member_seats_total: 0,
-              address_pack_credits: 0,
-              term_started_at: null,
-              term_expires_at: null,
+              alias_credits_total: 0,
               dns_token: token,
               updated_at: trx.fn.now(),
             });
@@ -967,6 +947,9 @@ export function accountRouter(
     try {
       const domain = await owned(req);
       const outcome = await verifyDomain(db, domain, deps.resolveTxt, mailDomain);
+      if (outcome.status === "verified") {
+        await db.transaction((trx) => syncDomainCounters(trx, domain.id));
+      }
       // Not verified yet is a result (400); a resolver failure is retryable (503).
       res.status(outcome.status === "verified" ? 200 : outcome.status === "error" ? 503 : 400).json(outcome);
     } catch (error) {

@@ -5,7 +5,8 @@ import { nip19 } from "nostr-tools";
 import type { Config } from "../config.js";
 import type { Db } from "../db.js";
 import { resolveAddress } from "../repo.js";
-import { domainEntitlements, syncDomainCounters, termActive } from "./seats.js";
+import { domainEntitlements, syncDomainCounters } from "./seats.js";
+import { applyWorkspaceCart, CartError, planWorkspaceCart, type WorkspaceDomainRow } from "./cart.js";
 import { exposeId, idLookup } from "./ids.js";
 import { reconcileMemberGrants, type StorageClient } from "./storage.js";
 
@@ -15,18 +16,14 @@ import { reconcileMemberGrants, type StorageClient } from "./storage.js";
  * reachable without it. Every call is keyed by the backend's order reference
  * and safe to repeat — the backend delivers from an outbox and retries.
  *
- *   POST /internal/names/reserve     hold a name for an order
- *   POST /internal/names/release     the order can no longer be paid: let the name go
- *   POST /internal/fulfil/name       a paid name: create it (or confirm it)
- *   POST /internal/fulfil/seats      a legacy seat pack: add member seats
- *   POST /internal/domains/:domain/term      first payment or extension
- *   POST /internal/members/reserve           hold a member seat for a pro-rata order
- *   POST /internal/members                   a paid member seat
- *   POST /internal/members/release           the pro-rata order can no longer be paid
- *   POST /internal/address-packs             a paid address pack
- *   GET  /internal/domains/:domain/quote     term and counts for a pro-rata quote
- *   GET  /internal/addresses                  held addresses of a pubkey (backend views)
- *   GET  /internal/domains/:domain            a domain and its entitlements
+ *   POST /internal/names/reserve      hold a name for an order
+ *   POST /internal/names/release      the order can no longer be paid: let the name go
+ *   POST /internal/fulfil/name        a paid name: create it (or confirm it)
+ *   POST /internal/fulfil/seats       a legacy seat pack: add member seats
+ *   POST /internal/workspace/validate check a cart (quantities + assignments)
+ *   POST /internal/workspace/apply    a paid workspace cart: credit and assign
+ *   GET  /internal/domains/:domain    a domain, its managers and entitlements
+ *   GET  /internal/addresses          held addresses of a pubkey (backend views)
  */
 
 const PUBKEY_RE = /^[0-9a-f]{64}$/;
@@ -75,13 +72,15 @@ function normalizeDomain(value: unknown): string {
   return String(value ?? "").trim().toLowerCase().replace(/\.$/, "");
 }
 
-function normalizePubkey(value: unknown): string {
-  return String(value ?? "").trim().toLowerCase();
-}
-
-function isDate(value: unknown): value is string {
-  return typeof value === "string" && Number.isFinite(new Date(value).getTime());
-}
+const DOMAIN_COLUMNS = [
+  "id",
+  "legacy_id",
+  "domain",
+  "owner_pubkey",
+  "status",
+  "member_seats_total",
+  "alias_credits_total",
+] as const;
 
 export function internalRouter(
   db: Knex,
@@ -104,9 +103,18 @@ export function internalRouter(
   const bad = (res: express.Response, error: string) => res.status(400).json({ error });
 
   const domainByName = (name: string) =>
-    db("domains")
-      .where({ domain: name })
-      .first("id", "legacy_id", "domain", "owner_pubkey", "status", "term_started_at", "term_expires_at", "member_seats_total", "address_pack_credits");
+    db("domains").where({ domain: name }).first(...DOMAIN_COLUMNS) as Promise<
+      (WorkspaceDomainRow & { legacy_id: number | null }) | undefined
+    >;
+
+  const managersOf = async (domainId: number): Promise<string[]> => {
+    const rows: Array<{ pubkey: string }> = await db("workspace_members")
+      .where({ domain_id: domainId, status: "active" })
+      .whereIn("role", ["owner", "admin"])
+      .orderBy("id")
+      .select("pubkey");
+    return rows.map((r) => r.pubkey);
+  };
 
   router.post("/internal/names/reserve", ...pre, async (req, res) => {
     try {
@@ -218,7 +226,7 @@ export function internalRouter(
   });
 
   // Legacy seat packs: the backend on `main` sold address seats. They become
-  // member seats on the named domain. New deployments use /internal/members.
+  // member seats on the named domain. New deployments use /internal/workspace/apply.
   router.post("/internal/fulfil/seats", ...pre, async (req, res) => {
     try {
       const { order_ref, owner_pubkey, seats, domain_id, domain } = req.body ?? {};
@@ -231,39 +239,27 @@ export function internalRouter(
         if (domain_id != null) {
           const lookup = idLookup(domain_id, "legacy_id");
           if (!lookup) return undefined;
-          return db("domains").where(lookup.column, lookup.value).first(
-            "id",
-            "legacy_id",
-            "domain",
-            "owner_pubkey",
-            "status",
-            "term_started_at",
-            "term_expires_at",
-            "member_seats_total",
-            "address_pack_credits",
-          );
+          return db("domains").where(lookup.column, lookup.value).first(...DOMAIN_COLUMNS) as Promise<
+            (WorkspaceDomainRow & { legacy_id: number | null }) | undefined
+          >;
         }
-        const owned = await db("domains").where({ owner_pubkey });
-        return owned.length === 1 ? owned[0] : undefined;
+        const owned = await db("domains").where({ owner_pubkey }).select(...DOMAIN_COLUMNS);
+        return owned.length === 1 ? (owned[0] as WorkspaceDomainRow) : undefined;
       })();
       if (!target) return bad(res, "domain or domain_id is required");
       if (target.owner_pubkey !== owner_pubkey) return res.status(409).json({ error: "Domain is not owned by this pubkey" });
 
       const credited = await db.transaction(async (trx) => {
-        const inserted = await trx("member_seat_credits")
-          .insert({
-            order_ref,
-            domain_id: target.id,
-            pubkey: owner_pubkey,
-            kind: "seat_pack",
-            period_start: target.term_started_at ?? trx.fn.now(),
-            period_end: target.term_expires_at ?? trx.raw("now() + interval '1 year'"),
-          })
+        const inserted = await trx("workspace_order_credits")
+          .insert({ order_ref, domain_id: target.id, seats, aliases: 0, cart: null })
           .onConflict("order_ref")
           .ignore()
           .returning("id");
         if (!inserted.length) return false;
-        await trx("domains").where({ id: target.id }).increment("member_seats_total", seats).update({ updated_at: trx.fn.now() });
+        await trx("domains")
+          .where({ id: target.id })
+          .increment("member_seats_total", seats)
+          .update({ updated_at: trx.fn.now() });
         await syncDomainCounters(trx, target.id);
         return true;
       });
@@ -274,273 +270,124 @@ export function internalRouter(
     }
   });
 
-  // First payment or a one-year extension. `period_start`/`period_end` are
-  // computed by the backend; the service never shortens an existing term.
-  router.post("/internal/domains/:domain/term", ...pre, async (req, res) => {
+  // Validate a cart against a domain before the backend charges for it.
+  router.post("/internal/workspace/validate", ...pre, async (req, res) => {
     try {
-      const name = normalizeDomain(req.params.domain);
-      const { order_ref, period_start, period_end, kind, member_seats_total } = req.body ?? {};
-      if (typeof order_ref !== "string" || !order_ref) return bad(res, "order_ref is required");
-      if (!isDate(period_start) || !isDate(period_end)) return bad(res, "period_start and period_end are required");
-      const requestedSeats = Number(member_seats_total);
-      const initialSeats =
-        Number.isInteger(requestedSeats) && requestedSeats > 0 ? requestedSeats : null;
+      const name = normalizeDomain(req.body?.domain);
+      const seats = Number(req.body?.seats ?? 0);
+      const aliases = Number(req.body?.aliases ?? 0);
+      if (!Number.isInteger(seats) || seats < 0 || !Number.isInteger(aliases) || aliases < 0) {
+        return bad(res, "seats and aliases must be non-negative integers");
+      }
+      if (seats + aliases <= 0) return bad(res, "seats or aliases must be positive");
+      const domain = await domainByName(name);
+      if (!domain) return res.status(404).json({ error: "Domain not registered" });
+      if (domain.status === "suspended") return res.status(400).json({ error: "Domain is suspended; contact support" });
+      const plan = await planWorkspaceCart(db, domain, req.body?.cart, { seats, aliases });
+      res.json({
+        ok: true,
+        needed: { seats: plan.neededSeats, aliases: plan.neededAliases },
+        entitlements: await domainEntitlements(db, domain.id),
+      });
+    } catch (error) {
+      if (error instanceof CartError) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      console.error("mail-service: validate workspace cart failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
 
+  // Apply one paid workspace cart. The order reference is the idempotency key.
+  router.post("/internal/workspace/apply", ...pre, async (req, res) => {
+    try {
+      const order_ref = String(req.body?.order_ref ?? "");
+      const name = normalizeDomain(req.body?.domain);
+      const seats = Number(req.body?.seats ?? 0);
+      const aliases = Number(req.body?.aliases ?? 0);
+      const rawCart = req.body?.cart ?? { members: [], aliases: [] };
+      if (!order_ref) return bad(res, "order_ref is required");
+      if (!Number.isInteger(seats) || seats < 0 || !Number.isInteger(aliases) || aliases < 0) {
+        return bad(res, "seats and aliases must be non-negative integers");
+      }
+      if (seats + aliases <= 0) return bad(res, "seats or aliases must be positive");
       const domain = await domainByName(name);
       if (!domain) return res.status(404).json({ error: "Domain not registered" });
 
-      const updated = await db.transaction(async (trx) => {
-        const existing = await trx("domain_term_credits").where({ order_ref }).first("domain_id", "period_start", "period_end", "kind");
-        if (existing) {
-          if (existing.domain_id !== domain.id) {
+      const outcome = await db.transaction(async (trx) => {
+        const inserted = await trx("workspace_order_credits")
+          .insert({
+            order_ref,
+            domain_id: domain.id,
+            seats,
+            aliases,
+            cart: JSON.stringify(rawCart),
+          })
+          .onConflict("order_ref")
+          .ignore()
+          .returning("id");
+        if (!inserted.length) {
+          const existing = await trx("workspace_order_credits").where({ order_ref }).first("domain_id");
+          if (existing && existing.domain_id !== domain.id) {
             throw Object.assign(new Error("order belongs to another domain"), { http: 409 });
           }
-          return false;
+          return { applied: false, already: true, addedPubkeys: [] as string[] };
         }
 
-        const activeMembers = await trx("workspace_members")
-          .where({ domain_id: domain.id, status: "active" })
-          .count<{ count: string }[]>("id as count")
-          .first();
-        const used = Number(activeMembers?.count ?? 0);
-        const inferred = domain.term_expires_at == null ? "onboarding" : "extension";
-        const thisKind = kind === "onboarding" || kind === "extension" ? kind : inferred;
-
-        await trx("domain_term_credits").insert({
-          order_ref,
-          domain_id: domain.id,
-          kind: thisKind,
-          period_start,
-          period_end,
-        });
+        const current = (await trx("domains")
+          .where({ id: domain.id })
+          .forUpdate()
+          .first(...DOMAIN_COLUMNS)) as WorkspaceDomainRow;
+        const plan = await planWorkspaceCart(trx, current, rawCart, { seats, aliases }, { mode: "apply" });
+        const next = {
+          ...current,
+          member_seats_total: Number(current.member_seats_total) + seats,
+          alias_credits_total: Number(current.alias_credits_total) + aliases,
+        };
         await trx("domains")
           .where({ id: domain.id })
           .update({
-            term_started_at: domain.term_started_at ?? period_start,
-            // An extension must not cut an existing term short.
-            term_expires_at: trx.raw("greatest(coalesce(?, now()), ?::timestamptz)", [domain.term_expires_at, period_end]),
-            member_seats_total:
-              thisKind === "extension"
-                ? Math.max(1, used)
-                : initialSeats != null
-                  ? initialSeats
-                  : trx.raw("greatest(member_seats_total, 1)"),
+            member_seats_total: next.member_seats_total,
+            alias_credits_total: next.alias_credits_total,
             updated_at: trx.fn.now(),
           });
-
-        // The owner is a member like any other; the first payment activates
-        // their seat. A domain always has an owner membership row.
-        const owner = await trx("workspace_members")
-          .where({ domain_id: domain.id, pubkey: domain.owner_pubkey })
-          .first("id", "status");
-        if (!owner) {
-          await trx("workspace_members").insert({
-            domain_id: domain.id,
-            pubkey: domain.owner_pubkey,
-            role: "owner",
-            status: "active",
-            claimed_at: trx.fn.now(),
-          });
-        } else if (owner.status === "revoked") {
-          await trx("workspace_members")
-            .where({ id: owner.id })
-            .update({ status: "active", claimed_at: trx.fn.now(), order_ref: null, reserved_until: null, updated_at: trx.fn.now() });
-        }
+        const applied = await applyWorkspaceCart(trx, next, plan.cart);
+        await trx("workspace_order_credits")
+          .where({ id: inserted[0].id })
+          .update({ cart: JSON.stringify(plan.cart) });
         await syncDomainCounters(trx, domain.id);
-        return true;
+        return { applied: true, already: false, addedPubkeys: applied.addedPubkeys };
       });
 
-      const fresh = await domainByName(name);
-      res.json({ updated, already: !updated, domain: name, term: fresh?.term_expires_at ?? period_end });
-    } catch (error) {
-      if ((error as { http?: number }).http === 409) return res.status(409).json({ error: "This order belongs to another domain" });
-      console.error("mail-service: domain term failed:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // Hold a member seat while a pro-rata order is open. A stale reservation is
-  // ignored by the seat counts (status `invited`) and can be released.
-  router.post("/internal/members/reserve", ...pre, async (req, res) => {
-    try {
-      const order_ref = String(req.body?.order_ref ?? "");
-      const pubkey = normalizePubkey(req.body?.pubkey);
-      const name = normalizeDomain(req.body?.domain);
-      if (!order_ref) return bad(res, "order_ref is required");
-      if (!PUBKEY_RE.test(pubkey)) return bad(res, "A valid hex pubkey is required");
-      const domain = await domainByName(name);
-      if (!domain) return res.status(404).json({ error: "Domain not registered" });
-      if (!termActive(domain.term_expires_at)) return res.status(409).json({ error: "Domain term is not active" });
-
-      const result = await db.transaction(async (trx) => {
-        const byOrder = await trx("workspace_members").where({ order_ref }).first("id", "domain_id", "pubkey");
-        if (byOrder) {
-          if (byOrder.domain_id !== domain.id || byOrder.pubkey !== pubkey) {
-            throw Object.assign(new Error("order reserved another member"), { http: 409 });
-          }
-          return { reserved: true, already: true };
+      if (outcome.applied) {
+        for (const pubkey of outcome.addedPubkeys) {
+          await reconcileMemberGrants(db, deps.storage, domain.owner_pubkey, pubkey, {
+            hintDomainId: domain.id,
+          }).catch((error) =>
+            console.error("mail-service: seat grant move failed:", (error as Error).message),
+          );
         }
-        const existing = await trx("workspace_members")
-          .where({ domain_id: domain.id, pubkey })
-          .first("id", "status");
-        if (existing?.status === "active") return { reserved: false, active: true, already: false };
-        if (existing) {
-          await trx("workspace_members")
-            .where({ id: existing.id })
-            .update({
-              status: "invited",
-              order_ref,
-              reserved_until: trx.raw("now() + interval '30 minutes'"),
-              revoked_at: null,
-              updated_at: trx.fn.now(),
-            });
-        } else {
-          await trx("workspace_members").insert({
-            domain_id: domain.id,
-            pubkey,
-            role: "member",
-            status: "invited",
-            order_ref,
-            reserved_until: trx.raw("now() + interval '30 minutes'"),
-          });
-        }
-        return { reserved: true, already: false };
-      });
-      res.json({ ...result, domain: domain.domain, pubkey });
-    } catch (error) {
-      if ((error as { http?: number }).http === 409) return res.status(409).json({ error: "This order already holds another member" });
-      console.error("mail-service: reserve member failed:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // A paid member seat. The order reference is the idempotency key.
-  router.post("/internal/members", ...pre, async (req, res) => {
-    try {
-      const order_ref = String(req.body?.order_ref ?? "");
-      const pubkey = normalizePubkey(req.body?.pubkey);
-      const name = normalizeDomain(req.body?.domain);
-      const { period_start, period_end } = req.body ?? {};
-      if (!order_ref) return bad(res, "order_ref is required");
-      if (!PUBKEY_RE.test(pubkey)) return bad(res, "A valid hex pubkey is required");
-      if (!isDate(period_start) || !isDate(period_end)) return bad(res, "period_start and period_end are required");
-      const domain = await domainByName(name);
-      if (!domain) return res.status(404).json({ error: "Domain not registered" });
-
-      const result = await db.transaction(async (trx) => {
-        const inserted = await trx("member_seat_credits")
-          .insert({ order_ref, domain_id: domain.id, pubkey, kind: "pro_rata", period_start, period_end })
-          .onConflict("order_ref")
-          .ignore()
-          .returning("id");
-        if (!inserted.length) return { activated: true, already: true };
-
-        const member = await trx("workspace_members")
-          .where({ domain_id: domain.id, pubkey })
-          .first("id", "status", "order_ref", "address_id");
-        if (member?.status === "active") {
-          // The order was paid, but the seat was already active (for example
-          // a retry that arrived after a direct assignment). Do not consume a
-          // second prepaid seat.
-          return { activated: true, already: true };
-        }
-
-        // A paid add beyond the prepaid seats buys one more seat on the
-        // domain. The backend only calls this route after charging for one.
-        await trx("domains").where({ id: domain.id }).increment("member_seats_total", 1).update({ updated_at: trx.fn.now() });
-
-        if (member) {
-          await trx("workspace_members")
-            .where({ id: member.id })
-            .update({
-              status: "active",
-              order_ref: null,
-              reserved_until: null,
-              claimed_at: trx.fn.now(),
-              revoked_at: null,
-              updated_at: trx.fn.now(),
-            });
-        } else {
-          await trx("workspace_members").insert({
-            domain_id: domain.id,
-            pubkey,
-            role: "member",
-            status: "active",
-            order_ref: null,
-            claimed_at: trx.fn.now(),
-          });
-        }
-        await syncDomainCounters(trx, domain.id);
-        return { activated: true, already: false };
-      });
-      if (result.activated && !result.already) {
-        await reconcileMemberGrants(db, deps.storage, domain.owner_pubkey, pubkey, {
-          hintDomainId: domain.id,
-        }).catch((error) =>
-          console.error("mail-service: seat grant move failed:", (error as Error).message),
-        );
       }
-      res.json({ ...result, domain: domain.domain, pubkey });
-    } catch (error) {
-      console.error("mail-service: fulfil member failed:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  router.post("/internal/members/release", ...pre, async (req, res) => {
-    try {
-      const order_ref = String(req.body?.order_ref ?? "");
-      if (!order_ref) return bad(res, "order_ref is required");
-      const released = await db.transaction(async (trx) => {
-        const member = await trx("workspace_members").where({ order_ref }).first("id", "status");
-        if (!member || member.status === "active") return false;
-        await trx("workspace_members")
-          .where({ id: member.id })
-          .update({
-            status: "revoked",
-            order_ref: null,
-            reserved_until: null,
-            revoked_at: trx.fn.now(),
-            updated_at: trx.fn.now(),
-          });
-        return true;
+      res.json({
+        applied: outcome.applied,
+        already: outcome.already,
+        domain: domain.domain,
+        entitlements: await domainEntitlements(db, domain.id),
       });
-      res.json({ released });
     } catch (error) {
-      console.error("mail-service: release member failed:", error);
+      if (error instanceof CartError) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      if ((error as { http?: number }).http === 409) {
+        return res.status(409).json({ error: "This order belongs to another domain" });
+      }
+      console.error("mail-service: apply workspace cart failed:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  router.post("/internal/address-packs", ...pre, async (req, res) => {
-    try {
-      const order_ref = String(req.body?.order_ref ?? "");
-      const name = normalizeDomain(req.body?.domain);
-      const quantity = Number(req.body?.quantity);
-      if (!order_ref) return bad(res, "order_ref is required");
-      if (!Number.isInteger(quantity) || quantity <= 0) return bad(res, "quantity must be a positive integer");
-      const domain = await domainByName(name);
-      if (!domain) return res.status(404).json({ error: "Domain not registered" });
-
-      const credited = await db.transaction(async (trx) => {
-        const inserted = await trx("address_pack_credits")
-          .insert({ order_ref, domain_id: domain.id, quantity })
-          .onConflict("order_ref")
-          .ignore()
-          .returning("id");
-        if (!inserted.length) return false;
-        await trx("domains").where({ id: domain.id }).increment("address_pack_credits", quantity).update({ updated_at: trx.fn.now() });
-        return true;
-      });
-      res.json({ credited: true, already: !credited, domain: domain.domain });
-    } catch (error) {
-      console.error("mail-service: fulfil address pack failed:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // Seat checkout: the backend validates a member purchase against the domain
-  // as the mail service has it.
+  // Domain checkout: the backend validates purchases against the domain as the
+  // mail service has it, including who may manage it.
   router.get("/internal/domains/:domain", authorized, async (req, res) => {
     try {
       const name = normalizeDomain(req.params.domain);
@@ -551,6 +398,7 @@ export function internalRouter(
         domain: d.domain,
         owner_pubkey: d.owner_pubkey,
         status: d.status,
+        managers: await managersOf(d.id),
         entitlements: await domainEntitlements(db, d.id),
       });
     } catch (error) {
@@ -566,14 +414,11 @@ export function internalRouter(
       if (!d) return res.status(404).json({ error: "Domain not registered" });
       const e = await domainEntitlements(db, d.id);
       if (!e) return res.status(404).json({ error: "Domain not registered" });
-      const remainingMs = e.term.expires_at ? new Date(e.term.expires_at).getTime() - Date.now() : 0;
       res.json({
         domain: d.domain,
         owner_pubkey: d.owner_pubkey,
-        term: e.term,
-        remaining_days: Math.max(0, remainingMs / 86_400_000),
         member_seats: e.member_seats,
-        addresses: e.addresses,
+        aliases: e.aliases,
       });
     } catch (error) {
       console.error("mail-service: internal quote failed:", error);

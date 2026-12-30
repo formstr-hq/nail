@@ -88,7 +88,7 @@ export const DNS_ORDER: (keyof DomainDnsRecords)[] = [
 /** The records that keep mail flowing after verification. */
 export const MAIL_RECORD_KEYS: (keyof DomainDnsRecords)[] = ['mx', 'spf', 'dkim', 'dmarc']
 
-export type WorkspaceTab = 'setup' | 'participants' | 'billing'
+export type WorkspaceTab = 'setup' | 'participants'
 
 /**
  * The workspace sections, in the order an owner walks them. The tab bar and
@@ -98,7 +98,6 @@ export type WorkspaceTab = 'setup' | 'participants' | 'billing'
 export const WORKSPACE_TABS: { id: WorkspaceTab; label: string }[] = [
   { id: 'setup', label: 'Setup' },
   { id: 'participants', label: 'Participants' },
-  { id: 'billing', label: 'Billing' },
 ]
 
 export interface SetupStep {
@@ -123,7 +122,7 @@ export const STEP_TAB: Record<SetupStepId, WorkspaceTab> = {
   send: 'participants',
 }
 
-/** The section after `tab`, or null on the last one (Billing). */
+/** The section after `tab`, or null on the last one (Participants). */
 export function nextTab(tab: WorkspaceTab): WorkspaceTab | null {
   const i = WORKSPACE_TABS.findIndex((t) => t.id === tab)
   return i >= 0 ? (WORKSPACE_TABS[i + 1]?.id ?? null) : null
@@ -162,10 +161,10 @@ export function buildSteps(input: {
     },
     {
       id: 'addresses',
-      title: 'Assign addresses',
+      title: 'Assign aliases',
       detail: addressesAssigned
-        ? 'Members have addresses.'
-        : 'Give people an address on your domain.',
+        ? 'Users have aliases.'
+        : 'Add users and give them aliases on your domain.',
       state: addressesAssigned ? 'done' : active ? 'current' : 'todo',
     },
     {

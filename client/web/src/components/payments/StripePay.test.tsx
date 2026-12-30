@@ -19,6 +19,7 @@ vi.mock('@/lib/payments/stripe/api', async (importOriginal) => ({
 const pricing = vi.hoisted(() => ({
   currentMailPriceUsd: vi.fn(),
   currentSeatTotalUsd: vi.fn(),
+  currentWorkspaceTotalUsd: vi.fn(),
 }))
 vi.mock('@/lib/payments/pricing', () => pricing)
 
@@ -110,9 +111,15 @@ describe('StripePay', () => {
   })
 
   it('uses a white, dark-text pay button in the workspace flow', async () => {
+    const cart = {
+      members: [{ pubkey: 'b'.repeat(64), role: 'member' as const }],
+      aliases: [{ localPart: 'team', holders: ['b'.repeat(64)] }],
+    }
+    api.createCheckout.mockResolvedValue({ sessionId: 'cs_ws', clientSecret: 'secret', amount: 500, currency: 'usd' })
+    const user = userEvent.setup()
     render(
       <StripePay
-        order={{ product: 'workspace', domain: 'acme.com', seats: 1 }}
+        order={{ product: 'workspace', domain: 'acme.com', seats: 1, aliases: 2, cart }}
         signer={signer}
         priceUsd={500}
         onResult={vi.fn()}
@@ -123,6 +130,17 @@ describe('StripePay', () => {
     expect(pay.className).toContain('bg-white')
     expect(pay.className).toContain('text-ink')
     expect(pay.className).not.toContain('bg-primary')
+    await user.click(pay)
+    expect(api.createCheckout).toHaveBeenCalledWith(
+      signer,
+      expect.objectContaining({
+        product: 'workspace',
+        domain: 'acme.com',
+        seats: 1,
+        aliases: 2,
+        cart,
+      }),
+    )
   })
 
   it('still settles after StrictMode remounts the panel', async () => {

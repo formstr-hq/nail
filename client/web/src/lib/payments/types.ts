@@ -1,16 +1,31 @@
 import type { Nip98Signer } from '@/lib/nip98'
 
-/** What a payment sheet is asked to sell. */
-export type WorkspacePurchaseKind = 'member_seat' | 'address_pack' | 'term'
+/** Assignments staged in the workspace cart and applied when an invoice is fulfilled. */
+export interface WorkspaceCartMember {
+  pubkey: string
+  role?: 'member' | 'admin' | 'owner'
+}
 
+export interface WorkspaceCartAlias {
+  localPart: string
+  holders: string[]
+}
+
+export interface WorkspaceCart {
+  members?: WorkspaceCartMember[]
+  aliases?: WorkspaceCartAlias[]
+}
+
+/** What a payment sheet is asked to sell. */
 export type PayOrder =
   | { product: 'mail'; pubkey: string; nip05: string; tierId: string }
-  /** Open builds: any quantity. The price shown is computed from the domain term. */
+  /** Open builds: a cart buying x user seats and y aliases in one go. */
   | {
       product: 'workspace'
       domain: string
       seats: number
-      kind?: WorkspacePurchaseKind
+      aliases?: number
+      cart?: WorkspaceCart
       /** The total the caller displayed, so the payment methods agree with it. */
       priceSats?: number
       priceUsd?: number
@@ -20,7 +35,13 @@ export type PayOrder =
       product: 'workspace'
       domain: string
       packSeats: number
-      kind?: WorkspacePurchaseKind
+      priceSats?: number
+      priceUsd?: number
+    }
+  | {
+      product: 'workspace'
+      domain: string
+      packAliases: number
       priceSats?: number
       priceUsd?: number
     }

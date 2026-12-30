@@ -2,6 +2,7 @@
 // Nothing outside the card method may import this (store bundles must not
 // contain it); lib/payments/methods.ts loads it.
 import type { Nip98Signer } from '@/lib/nip98'
+import type { WorkspaceCart } from '../types'
 import { ApiError, request } from '../http'
 
 export interface PaymentsConfig {
@@ -19,8 +20,8 @@ export interface CheckoutRequest {
   nip05?: string
   domain?: string
   seats?: number
-  kind?: 'member_seat' | 'address_pack' | 'term'
-  quantity?: number
+  aliases?: number
+  cart?: WorkspaceCart
   /** Presentment currency (lowercase ISO code). Omitted means usd. */
   currency?: string
 }
@@ -82,13 +83,13 @@ export function fetchPaymentQuote(params: {
   currency: string
   tierId?: string
   seats?: number
-  kind?: 'member_seat' | 'address_pack' | 'term'
+  aliases?: number
   domain?: string
 }): Promise<PaymentQuote> {
   const query = new URLSearchParams({ product: params.product, currency: params.currency })
   if (params.tierId !== undefined) query.set('tierId', params.tierId)
   if (params.seats !== undefined) query.set('seats', String(params.seats))
-  if (params.kind !== undefined) query.set('kind', params.kind)
+  if (params.aliases !== undefined) query.set('aliases', String(params.aliases))
   if (params.domain !== undefined) query.set('domain', params.domain)
   return request<PaymentQuote>(`/api/payments/quote?${query}`)
 }

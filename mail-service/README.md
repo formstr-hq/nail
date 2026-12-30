@@ -53,7 +53,7 @@ backend forwards to them.** Spec and decisions:
 | `GET /api/domains/admin/all`, `PUT /api/domains/admin/:domain/status`, `DELETE /api/domains/admin/:domain`, `PUT /api/nip-05` | NIP-98, operator |
 | `GET /api/mails/discovery` | public |
 | `POST /internal/names/reserve`, `POST /internal/names/release`, `POST /internal/fulfil/name`, `POST /internal/fulfil/seats` | bearer `INTERNAL_KEY` (the backend only) |
-| `POST /internal/domains/:domain/term`, `POST /internal/members/reserve`, `POST /internal/members`, `POST /internal/members/release`, `POST /internal/address-packs` | bearer `INTERNAL_KEY` |
+| `POST /internal/workspace/validate`, `POST /internal/workspace/apply` | bearer `INTERNAL_KEY` |
 | `GET /internal/addresses`, `GET /internal/domains/:domain`, `GET /internal/domains/:domain/quote` | bearer `INTERNAL_KEY` |
 | `PUT /api/wkd` | NIP-98, the address's public holder |
 | `GET /api/domains/check`, `GET /api/domains/served`, `GET /api/nip-05/get-pubkey/:nip05`, `GET\|HEAD /api/wkd/hu/:hash`, `GET /api/wkd/policy` | public |
@@ -67,10 +67,14 @@ backend forwards to them.** Spec and decisions:
   authenticated request a 401.
 - **Ids** are the backend's for imported rows, in responses and paths; rows
   created here start at 10,000,000, so the two never collide.
-- **Member seats and address credits** are domain-scoped. A member seat is one
-  active npub on the domain; each seat includes 500 MiB and two address
-  credits. Address packs add permanent credits to the domain. The domain term
-  is one year; addresses only resolve while it is active.
+- **User seats and aliases** are domain-scoped and sold separately. A user
+  seat is one active npub on the domain; an alias is one active address
+  (shared addresses use one alias). The first cart requires at least one user
+  seat and one alias; later carts may add any number of users or aliases, and
+  every new unique user/alias is charged. A paid cart credits the purchased
+  seats and aliases and applies the staged users/aliases in one idempotent call
+  keyed by the backend order reference. There are no included credits, packs,
+  terms or pro-rata charges; addresses resolve while the domain is active.
 - **Storage grants** (500 MiB per member seat) move between owner and member in
   the storage-plans service, best-effort as in the backend, signed with this
   service's own key (`STORAGE_PLANS_URL`, `STORAGE_SERVICE_KEY`). New grants
@@ -99,11 +103,10 @@ backend forwards to them.** Spec and decisions:
   expired or failed card checkout, an abandoned store hold);
   `fulfil/name` creates the bought name — or confirms it to the same buyer —
   and answers 409 if someone else holds or has reserved it. `fulfil/seats`
-  is the legacy seat-pack route: it adds member seats to the named domain.
-  New payments use `domains/:domain/term` (first payment or extension),
-  `members/reserve` + `members` (a paid pro-rata member seat), and
-  `address-packs` (a domain's address credits). Every route is idempotent by
-  its order reference.
+  is the legacy seat-pack route: it adds user seats to the named domain.
+  New payments use `workspace/validate` before the invoice and
+  `workspace/apply` after fulfilment (seats, aliases and the cart's staged
+  members/aliases). Every route is idempotent by its order reference.
 - **Sending** (`send-wrap`): a client's sealed gift wrap, validated like the
   backend does and handed to the bridge's `/v1/relay` with its bearer key
   (`BRIDGE_SEND_URL`, `BRIDGE_SEND_API_KEY`). The bridge's 400 is passed on;
@@ -119,16 +122,16 @@ Not here yet: PGP key sharing for workspace addresses (a later step).
 
 ## Data model
 
-- `domains`: workspace domains, status, the one-year term, `member_seats_total`
-  and `address_pack_credits`.
+- `domains`: workspace domains, status, purchased `member_seats_total` (user
+  seats) and `alias_credits_total` (aliases).
 - `addresses`: a name (`local_part@domain`), live or revoked. One live address per name.
 - `address_holders`: an address's holders. An address may have several active
   holders; one of them is `is_public` and answers NIP-05 and WKD. The database
   enforces one live row per (address, npub) and one public holder per address.
-- `workspace_members`: one row per (domain, npub). A member seat is one active
-  row on a domain; `order_ref`/`reserved_until` hold a pro-rata reservation.
-- `domain_term_credits`, `member_seat_credits`, `address_pack_credits`: the
-  payment handoff's idempotency records.
+- `workspace_members`: one row per (domain, npub). A user seat is one active
+  row on a domain.
+- `workspace_order_credits`: the payment handoff's idempotency records (one
+  row per fulfilled workspace cart, with the applied cart snapshot).
 - `import_runs`: every import, with its report; the directory serves only
   after one has succeeded. `legacy_id` / `legacy_nip05_id` link rows to the
   backend rows they came from.
@@ -266,7 +269,7 @@ Prerequisites: the backend runs on the same host in Docker, on the external
    ```
 
    Both are safe to repeat; parity exits non-zero if any public holder, domain
-   term/counter, address credit or legacy seat-pool invariant is wrong.
+   counter, alias capacity or legacy seat-pool invariant is wrong.
    Full container deployment checklist: [`docs/plans/workspace-members-and-billing-deploy.md`](../docs/plans/workspace-members-and-billing-deploy.md).
 
 4. **Import** (read-only on the backend; safe to repeat):

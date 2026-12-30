@@ -30,8 +30,8 @@ export type VerifyResult =
       status: 'provisioned' | 'already_provisioned'
       address?: string
       seats?: number
-      addresses?: number
-      kind?: 'member_seat' | 'address_pack'
+      aliases?: number
+      kind?: 'seat' | 'alias'
     }
   | { status: 'needs_attention'; reason?: string }
 
@@ -61,21 +61,20 @@ export interface SeatPack {
   google: string | null
 }
 
-export interface AddressPack {
-  packs: number
-  addresses: number
+export interface AliasPack {
+  aliases: number
   apple: string | null
   google: string | null
 }
 
-/** The fixed seat packs the stores sell, with their SKU ids. */
+/** The fixed user-seat packs the stores sell, with their SKU ids. */
 export async function fetchSeatPacks(): Promise<SeatPack[]> {
   const tiers = await request<Array<{ storePacks?: SeatPack[] }>>('/api/tiers/workspace')
   return tiers.flatMap((t) => t.storePacks ?? [])
 }
 
-/** The fixed address packs the stores sell. */
-export async function fetchAddressPacks(): Promise<AddressPack[]> {
-  const tiers = await request<Array<{ addressPacks?: AddressPack[] }>>('/api/tiers/workspace')
-  return tiers.flatMap((t) => t.addressPacks ?? [])
+/** The fixed alias packs the stores sell. */
+export async function fetchAliasPacks(): Promise<AliasPack[]> {
+  const tiers = await request<Array<{ aliasPacks?: AliasPack[] }>>('/api/tiers/workspace')
+  return tiers.flatMap((t) => t.aliasPacks ?? [])
 }

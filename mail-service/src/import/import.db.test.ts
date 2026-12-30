@@ -268,9 +268,9 @@ suite("legacy import (real Postgres)", () => {
       seats_total: 1,
       seats_used: 1,
     });
-    expect(await target("domains").where({ legacy_id: 3 }).first("member_seats_total", "address_pack_credits", "seats_used")).toMatchObject({
+    expect(await target("domains").where({ legacy_id: 3 }).first("member_seats_total", "alias_credits_total", "seats_used")).toMatchObject({
       member_seats_total: 2,
-      address_pack_credits: 0,
+      alias_credits_total: 1,
       seats_used: 1,
     });
     // The owner-level pool is gone.

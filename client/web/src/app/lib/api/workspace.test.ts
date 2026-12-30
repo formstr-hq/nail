@@ -74,7 +74,7 @@ describe('fetchMyDomains', () => {
 })
 
 describe('fetchWorkspaceSeats', () => {
-  it('reads domain-scoped member seats and address credits', async () => {
+  it('reads domain-scoped user seats and aliases', async () => {
     const spy = mockFetch(() =>
       json({
         total: 10,
@@ -87,8 +87,7 @@ describe('fetchWorkspaceSeats', () => {
             total: 6,
             available: 3,
             member_seats: { total: 6, used: 3, available: 3 },
-            addresses: { used: 4, capacity: 8, included: 6, bought: 2 },
-            term: { started_at: '2026-01-01T00:00:00Z', expires_at: '2027-01-01T00:00:00Z', active: true },
+            aliases: { total: 8, used: 4, available: 4 },
           },
           {
             domain: 'beta.com',
@@ -96,15 +95,14 @@ describe('fetchWorkspaceSeats', () => {
             total: 4,
             available: 2,
             member_seats: { total: 4, used: 2, available: 2 },
-            addresses: { used: 1, capacity: 4, included: 4, bought: 0 },
-            term: { started_at: '2026-01-01T00:00:00Z', expires_at: '2027-01-01T00:00:00Z', active: true },
+            aliases: { total: 4, used: 1, available: 3 },
           },
         ],
       }),
     )
     const seats = await fetchWorkspaceSeats(active)
     expect(seats).toMatchObject({ total: 10, used: 5, available: 5 })
-    expect(seats.domains.map((d) => [d.domain, d.member_seats.used, d.addresses.capacity])).toEqual([
+    expect(seats.domains.map((d) => [d.domain, d.member_seats.used, d.aliases.total])).toEqual([
       ['acme.com', 3, 8],
       ['beta.com', 2, 4],
     ])

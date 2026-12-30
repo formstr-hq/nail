@@ -14,7 +14,7 @@ import {
 } from '@/app/lib/api/workspace'
 import { DnsPanel } from './DnsPanel'
 import { MembersPanel } from './members'
-import { SeatsPanel } from './billing'
+import type { WorkspaceCartDraft } from './cart'
 import { SetupProgress } from './presenters'
 import type { Toast } from './Snackbar'
 import { buildSteps, nextTab, WORKSPACE_TABS, type WorkspaceTab } from './workspaceUi'
@@ -25,7 +25,7 @@ import {
   type DnsCheckReport,
 } from '@/app/lib/mail/dnsCheck'
 
-/** Member seats are domain-scoped; fall back to the old pool/mirror for old servers. */
+/** User seats and aliases are domain-scoped; fall back to the old pool mirror. */
 function seatViewFor(domain: WorkspaceDomain): SeatView {
   const pool = domain.member_seats ?? domain.seat_pool
   const total = pool?.total ?? domain.seats_total ?? 0
@@ -34,32 +34,29 @@ function seatViewFor(domain: WorkspaceDomain): SeatView {
     total,
     used,
     available: pool?.available ?? Math.max(0, total - used),
-    domain_used: domain.addresses?.used ?? domain.seats_used ?? 0,
+    domain_used: domain.aliases?.used ?? 0,
     member_seats: pool
       ? { total: pool.total, used: pool.used, available: pool.available }
       : undefined,
-    addresses: domain.addresses,
-    term: domain.term,
-    members_to_renew: domain.members_to_renew,
+    aliases: domain.aliases,
+    first_purchase: domain.first_purchase,
   }
 }
 
 /**
  * One domain's workspace, split into tabs so the screen is not DNS + members +
- * billing all at once.
+ * purchasing all at once.
  *
  *  - **Setup** — DNS records and verify.
- *  - **Participants** — who holds which addresses, seats.
- *  - **Billing** — seat top-ups.
+ *  - **Participants** — users, aliases and the cart (invoice/pay).
  *
  * The setup breadcrumb sits above the tabs, not inside one, so an owner can see
  * the whole path regardless of which tab is open; each crumb jumps to the tab
  * that finishes that step, and the Setup/Participants panels carry an explicit
  * "next" button so the flow never dead-ends on a tab.
  *
- * State (DNS, status, seat usage) lives here because the breadcrumb, the
- * Participants panel and the billing gate all read it; the panels stay
- * presenters.
+ * State (DNS, status, seat usage) lives here because the breadcrumb and the
+ * Participants cart all read it; the panels stay presenters.
  */
 export function DomainDetail({
   active,
@@ -82,6 +79,8 @@ export function DomainDetail({
   const [status, setStatus] = useState<DomainStatus>(domain.status)
   const [verifiedAt, setVerifiedAt] = useState<string | null>(domain.verified_at ?? null)
   const [seats, setSeats] = useState<SeatView>(() => seatViewFor(domain))
+  // Keep the staged cart here so switching tabs does not discard it.
+  const [cartDraft, setCartDraft] = useState<WorkspaceCartDraft>({ members: [], aliases: [] })
   const handleSeats = useCallback((next: SeatView) => setSeats(next), [])
   // A purchase or another domain's activity can change the shared pool. The
   // parent reloads the domain list, so mirror those numbers into local state.
@@ -99,9 +98,6 @@ export function DomainDetail({
   const [busy, setBusy] = useState(false)
   const [loadingDns, setLoadingDns] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
-  // Bumping this forces MembersPanel to refetch — after a seat purchase the
-  // member/seat view must update without a full page refresh.
-  const [membersRefresh, setMembersRefresh] = useState(0)
   // DNS health-check result (client-side, over DoH). Null until the owner runs
   // a check; used to mark each record and to gate the next step.
   const [dnsReport, setDnsReport] = useState<DnsCheckReport | null>(null)
@@ -218,12 +214,9 @@ export function DomainDetail({
     }
   }, [dns])
 
-  const domainUsed = seats.addresses?.used ?? seats.domain_used ?? domain.seats_used ?? 0
+  const domainUsed = seats.aliases?.used ?? seats.domain_used ?? domain.seats_used ?? 0
   const steps = buildSteps({ active: status === 'active', addressesUsed: domainUsed })
-  const activeNow = status === 'active' && seats.term?.active !== false
-  const hasSeats =
-    seats.available > 0 &&
-    (seats.addresses ? seats.addresses.used < seats.addresses.capacity : true)
+  const activeNow = status === 'active'
   // The next step is gated on the mail records checking out: handing out
   // addresses before MX/SPF/DKIM/DMARC resolve correctly means mail silently
   // fails. The owner must run and pass the check first.
@@ -236,8 +229,10 @@ export function DomainDetail({
           <div className="eyebrow">Domain</div>
           <h2 className="truncate font-mono text-[14px] font-semibold">{domain.domain}</h2>
           <p className="mt-0.5 text-[11px] text-subtle">
-            {seats.available} of {seats.total} member seats available on this domain
-            {seats.addresses ? ` · addresses ${seats.addresses.used}/${seats.addresses.capacity}` : ''}
+            {seats.available} of {seats.total} user seats available on this domain
+            {seats.aliases
+              ? ` · aliases ${seats.aliases.used}/${seats.aliases.total}`
+              : ''}
           </p>
         </div>
       </div>
@@ -331,66 +326,19 @@ export function DomainDetail({
         )}
 
         {tab === 'participants' && (
-          <>
-            <MembersPanel
-              active={active}
-              domain={domain}
-              disabled={!activeNow}
-              ownPubkey={ownPubkey}
-              refreshToken={membersRefresh}
-              onSeats={handleSeats}
-              onChanged={async () => {
-                await onChanged()
-              }}
-            />
-
-            {/* Out of seats is the common blocker here; route to Billing so the
-                fix is one click away, and to Billing again once seats exist.
-                When purchases are paused, do not offer a "Buy seats" action
-                that cannot complete. */}
-            {paymentsEnabled || hasSeats ? (
-              <Button
-                size="sm"
-                variant={hasSeats ? 'secondary' : 'primary'}
-                className="self-start"
-                onClick={() => goToNext('participants')}
-              >
-                {hasSeats ? 'Continue to billing' : 'Open billing'}
-                <ChevronRightIcon className="h-3.5 w-3.5" />
-              </Button>
-            ) : (
-              <p className="text-[11.5px] leading-relaxed text-subtle">
-                Seat purchases are temporarily paused. You can keep using the
-                seats already in your pool.
-              </p>
-            )}
-          </>
-        )}
-
-        {tab === 'billing' && (
-          <>
-            {!hasSeats && (
-              <p className="text-[11.5px] leading-relaxed text-subtle">
-                This domain is out of member seats or address credits. Each person
-                needs one seat; each seat includes two addresses, and packs add more.
-                {paymentsEnabled &&
-                  ' Buy seats below, then return to Participants to assign addresses.'}
-              </p>
-            )}
-            <SeatsPanel
-              active={active}
-              domain={domain}
-              seatPool={seats}
-              disabled={!paymentsEnabled}
-              onPurchased={async () => {
-                // Refresh the domain list (shared pool changed) *and* the
-                // member/seat view, so the new seats are visible immediately.
-                setMembersRefresh((n) => n + 1)
-                notify(`Workspace updated for ${domain.domain}`)
-                await onChanged()
-              }}
-            />
-          </>
+          <MembersPanel
+            active={active}
+            domain={domain}
+            disabled={!activeNow}
+            purchasesPaused={!paymentsEnabled}
+            ownPubkey={ownPubkey}
+            draft={cartDraft}
+            setDraft={setCartDraft}
+            onSeats={handleSeats}
+            onChanged={async () => {
+              await onChanged()
+            }}
+          />
         )}
       </div>
     </div>

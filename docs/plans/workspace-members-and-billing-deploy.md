@@ -67,7 +67,7 @@ Run these after migration 007 and before enabling traffic on the new workspace c
   docker exec mail-service node dist/backfill/workspace-cli.js \
     | tee "/tmp/workspace-backfill-$STAMP.json"
   ```
-  Review the JSON: counts of public holders, seats copied/distributed, terms started, credits added and legacy counters synced; `unmatchedPoolSeats` must be `[]` (or investigate any owner with no domain).
+  Review the JSON: counts of public holders, seats copied/distributed, alias credits added and legacy counters synced; `unmatchedPoolSeats` must be `[]` (or investigate any owner with no domain).
 - [ ] Re-run it once to prove idempotency (optional but recommended):
   ```sh
   docker exec mail-service node dist/backfill/workspace-cli.js
@@ -92,7 +92,7 @@ Run these after migration 007 and before enabling traffic on the new workspace c
   docker exec formstr-postgres psql -U "$DB_USER" -d "$DB_NAME" -Atc \
     "select name from knex_migrations where name like '%workspace_order_kinds%';"
   ```
-- [ ] If selling app-store address packs, seed the store SKUs inside the backend image (from the backend repo):
+- [ ] If selling app-store alias packs, seed the store SKUs inside the backend image (from the backend repo):
   ```sh
   docker compose run --rm --no-deps --entrypoint sh backend -c \
     'npx tsx src/scripts/seedStoreProducts.ts'
@@ -135,9 +135,9 @@ Run these after migration 007 and before enabling traffic on the new workspace c
     "fetch('http://localhost:5000/api/products/status').then(r=>r.json()).then(x=>console.log(JSON.stringify(x)))"
   ```
 - [ ] Staging workspace smoke test:
-  - create a domain, verify DNS, pay for the first member seat;
-  - add a second member (shared address holder), share an address, remove one holder;
-  - buy an address pack, extend the term, verify counts in Billing/Participants;
+  - create a domain, verify DNS, add a user and alias in the cart (first cart needs both), pay one invoice for x user seats + y aliases;
+  - add an alias-only follow-up cart, add a second member (shared alias holder), remove one holder;
+  - verify seats/aliases counts, cart breakup and 500 MiB grants in Participants;
   - check backend outbox/fulfilment for errors:
     ```sh
     docker exec formstr-postgres psql -U "$DB_USER" -d "$DB_NAME" -c \
@@ -164,5 +164,5 @@ Run these after migration 007 and before enabling traffic on the new workspace c
     < "$BACKUP_DIR/formstr-pre-workspace-$STAMP.dump"
   ```
 - [ ] Recreate the previous images/tags, then re-run the API parity check inside `mail-service`.
-- [ ] Do not rely on `pnpm migrate down` after production has multiple active holders or `expired` members: migration 007's `down` is schema-only and cannot recreate the old `address_holders_one_live` unique index if duplicates exist. Restore the backup/previous data instead.
+- [ ] Do not rely on `pnpm migrate down` after production has multiple active holders: migration 007's `down` is schema-only and cannot recreate the old `address_holders_one_live` unique index if duplicates exist. Restore the backup/previous data instead.
 - [ ] Keep `legacy_seat_pools` in place until a later cleanup migration; the backfill/parity scripts still read it.

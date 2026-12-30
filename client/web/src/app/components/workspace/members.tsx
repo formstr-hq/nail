@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { nip19 } from 'nostr-tools'
 import type { ActiveSigner } from '@formstr/signer'
 import { Button } from '@/app/components/ui/Button'
 import { PlusIcon } from '@/app/components/ui/icons'
 import { Field, inputClass } from '@/app/components/settings/Field'
+import { PaymentSheet } from '@/components/payments/PaymentSheet'
+import { formatSats, formatUsd } from '@/lib/payments/money'
+import { fetchWorkspacePricing, type WorkspacePricing } from '@/lib/payments/seatLimits'
+import type { PayOrder } from '@/lib/payments/types'
+import { withSignerTimeout } from '@/app/lib/nostr/signer'
 import {
   addAddressHolder,
-  assignMember,
   fetchMembers,
   removeAddressHolder,
   revokeMember,
@@ -17,41 +21,69 @@ import {
   type WorkspaceMemberAddress,
 } from '@/app/lib/api/workspace'
 import { MemberRow } from './memberRow'
-import { decodePubkey } from './workspaceUi'
+import {
+  activeAliasLocalParts,
+  cartUserOptions,
+  computeWorkspaceCart,
+  type WorkspaceCartDraft,
+} from './cart'
+import { decodePubkey, shortPubkey } from './workspaceUi'
+
+const LOCAL_PART_RE = /^[a-z0-9._-]+$/
+const STORE_BUILD = import.meta.env.VITE_STORE_BUILD === '1'
 
 /**
- * Members and their addresses — the Participants tab.
+ * Users and aliases — the Participants tab, with a cart on the side.
  *
- * An address belongs to an identity (pubkey), and one identity may hold
- * several addresses — the same thing a platform account does with aliases —
- * so this lists addresses under the member rather than assuming one each.
- * Seats are counted per address, so the seat line stays honest as addresses
- * are added and removed.
+ * Adding a user or an alias stages it in the cart; the cart prices only the
+ * seats and aliases beyond what the domain already paid for. Nothing staged is
+ * applied until the admin generates and pays the invoice (or, when unused
+ * capacity already covers it, clicks "Apply changes").
  */
 export function MembersPanel({
   active,
   domain,
   disabled,
+  purchasesPaused = false,
   ownPubkey,
   onChanged,
   refreshToken,
   onSeats,
+  draft: draftProp,
+  setDraft: setDraftProp,
 }: {
   active: ActiveSigner
   domain: WorkspaceDomain
   disabled: boolean
+  purchasesPaused?: boolean
   ownPubkey: string | null
   /** Called after any change so the parent can refresh seats/domain state. */
   onChanged: () => Promise<void> | void
-  /** Bump to force a refetch (e.g. after a seat purchase). */
+  /** Bump to force a refetch (e.g. after a purchase). */
   refreshToken?: number
   /** Reports seat usage so the parent's progress trail and billing gate stay accurate. */
   onSeats?: (seats: SeatView) => void
+  /** Optional lifted cart state so switching tabs preserves the draft. */
+  draft?: WorkspaceCartDraft
+  setDraft?: Dispatch<SetStateAction<WorkspaceCartDraft>>
 }) {
   const [members, setMembers] = useState<WorkspaceMember[]>([])
   const [seats, setSeats] = useState<SeatView | null>(null)
+  const [pricing, setPricing] = useState<WorkspacePricing | null>(null)
+  const [localDraft, setLocalDraft] = useState<WorkspaceCartDraft>({ members: [], aliases: [] })
+  const draft = draftProp ?? localDraft
+  const setDraft = setDraftProp ?? setLocalDraft
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [paying, setPaying] = useState<PayOrder | null>(null)
+
+  const signer = useMemo(
+    () => ({
+      signEvent: (event: Parameters<ActiveSigner['signEvent']>[0]) =>
+        withSignerTimeout('signEvent', () => active.signEvent(event)),
+    }),
+    [active],
+  )
 
   const load = useCallback(async () => {
     try {
@@ -74,6 +106,70 @@ export function MembersPanel({
       alive = false
     }
   }, [load, refreshToken])
+
+  useEffect(() => {
+    void fetchWorkspacePricing().then(setPricing)
+  }, [])
+
+  const activeMembers = useMemo(
+    () => members.filter((m) => m.status === 'active'),
+    [members],
+  )
+  const total = seats
+    ? computeWorkspaceCart(seats, draft, pricing)
+    : null
+
+  const activeMembersSet = useMemo(
+    () => new Set(activeMembers.map((m) => m.pubkey)),
+    [activeMembers],
+  )
+  const activeAliases = useMemo(() => activeAliasLocalParts(members), [members])
+
+  function addDraftUser(pubkey: string, role: 'member' | 'admin' | 'owner') {
+    if (activeMembersSet.has(pubkey)) {
+      setMessage('That identity is already a member of this domain.')
+      return false
+    }
+    if (draft.members.some((m) => m.pubkey === pubkey)) {
+      setMessage('That identity is already in the cart.')
+      return false
+    }
+    setMessage(null)
+    setDraft((d) => ({ ...d, members: [...d.members, { pubkey, role }] }))
+    return true
+  }
+
+  function addDraftAlias(localPart: string, holders: string[]) {
+    const name = localPart.trim().toLowerCase()
+    if (!LOCAL_PART_RE.test(name)) {
+      setMessage('A valid local part (a-z, 0-9, . _ -) is required.')
+      return false
+    }
+    if (activeAliases.has(name) || draft.aliases.some((a) => a.localPart === name)) {
+      setMessage(`${name}@${domain.domain} is already assigned or in the cart.`)
+      return false
+    }
+    if (holders.length === 0) {
+      setMessage('Choose at least one user for this alias.')
+      return false
+    }
+    setMessage(null)
+    setDraft((d) => ({ ...d, aliases: [...d.aliases, { localPart: name, holders }] }))
+    return true
+  }
+
+  function removeDraftMember(pubkey: string) {
+    setDraft((d) => ({
+      members: d.members.filter((m) => m.pubkey !== pubkey),
+      aliases: d.aliases
+        .map((a) => ({ ...a, holders: a.holders.filter((h) => h !== pubkey) }))
+        .filter((a) => a.holders.length > 0),
+    }))
+  }
+
+  function removeDraftAlias(localPart: string) {
+    setDraft((d) => ({ ...d, aliases: d.aliases.filter((a) => a.localPart !== localPart) }))
+  }
 
   async function revokeAddress(address: WorkspaceMemberAddress) {
     setBusy(true)
@@ -139,181 +235,440 @@ export function MembersPanel({
     }
   }
 
-  const memberFull = !!seats && seats.available <= 0
-  const addressFull = !!seats?.addresses && seats.addresses.used >= seats.addresses.capacity
-  const outOfSeats = !disabled && (memberFull || addressFull)
+  async function paid() {
+    setPaying(null)
+    setDraft({ members: [], aliases: [] })
+    await load()
+    await onChanged()
+  }
+
+  const userOptions = cartUserOptions(members, draft, shortPubkey)
 
   return (
-    <Field
-      label="Members"
-      hint={
-        disabled
-          ? 'Verify the domain and start its term before assigning addresses.'
-          : seats
-            ? outOfSeats
-              ? memberFull
-                ? `No member seats left on this domain (all ${seats.total} are used). Buy a seat to add a person.`
-                : `No address credits left on this domain (${seats.addresses?.used ?? 0} of ${seats.addresses?.capacity ?? 0} used). Remove an address or buy a pack.`
-              : `${seats.available} of ${seats.total} member seats available. ` +
-                `Addresses use ${seats.addresses?.used ?? 0} of ${seats.addresses?.capacity ?? 0}. ` +
-                'Each seat includes two addresses; a shared address uses one.'
-            : undefined
-      }
-    >
-      {outOfSeats && (
-        <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-amber-700">
-          {memberFull
-            ? 'Every member seat on this domain is taken, so another person cannot be added until you buy a seat.'
-            : 'Every address credit on this domain is in use. Remove an address or buy an address pack before adding another.'}{' '}
-          Use <span className="font-medium">Billing</span> to add capacity.
-        </p>
-      )}
+    <div className="flex flex-col gap-4">
+      <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_17rem]">
+        <div className="min-w-0">
+          <Field
+            label="Users and aliases"
+            hint={
+              disabled
+                ? 'Verify the domain before assigning users and aliases.'
+                : 'Add users and choose which users hold each alias. Nothing is applied until you pay the invoice.'
+            }
+          >
+            {activeMembers.length > 0 && (
+              <div className="mb-2 flex flex-col gap-1.5">
+                {activeMembers.map((m) => (
+                  <MemberRow
+                    key={m.id}
+                    member={m}
+                    domain={domain.domain}
+                    busy={busy}
+                    onRevokeAddress={(a) => void revokeAddress(a)}
+                    onAddHolder={(a, p) => addHolder(a, p)}
+                    onRemoveHolder={(a, p) => void removeHolder(a, p)}
+                    onRemove={() => void removeMember(m)}
+                  />
+                ))}
+              </div>
+            )}
 
-      {members.length > 0 && (
-        <div className="mb-2 flex flex-col gap-1.5">
-          {members.map((m) => (
-            <MemberRow
-              key={m.id}
-              member={m}
-              domain={domain.domain}
-              busy={busy}
-              onRevokeAddress={(a) => void revokeAddress(a)}
-              onAddHolder={(a, p) => addHolder(a, p)}
-              onRemoveHolder={(a, p) => void removeHolder(a, p)}
-              onRemove={() => void removeMember(m)}
-            />
-          ))}
+            {draft.members.length > 0 && (
+              <div className="mb-2 flex flex-col gap-1.5">
+                {draft.members.map((m) => (
+                  <div
+                    key={m.pubkey}
+                    className="flex items-center gap-2 rounded-md border border-dashed border-primary/50 bg-primary/5 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono text-[11px]" title={m.pubkey}>
+                        {shortPubkey(m.pubkey)}
+                      </div>
+                      <div className="text-[10px] uppercase text-subtle">
+                        pending {m.role ?? 'member'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeDraftMember(m.pubkey)}
+                      disabled={busy}
+                      className="text-[11px] text-subtle underline hover:text-destructive"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {draft.aliases.length > 0 && (
+              <div className="mb-2 flex flex-col gap-1.5">
+                {draft.aliases.map((a) => (
+                  <div
+                    key={a.localPart}
+                    className="flex items-center gap-2 rounded-md border border-dashed border-primary/50 bg-primary/5 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono text-[11px]">
+                        {a.localPart}@{domain.domain}
+                      </div>
+                      <div className="text-[10px] text-subtle">
+                        pending alias · {a.holders.map(shortPubkey).join(', ')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeDraftAlias(a.localPart)}
+                      disabled={busy}
+                      className="text-[11px] text-subtle underline hover:text-destructive"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-3">
+              <AddUserForm
+                domain={domain.domain}
+                disabled={disabled || busy}
+                ownPubkey={ownPubkey}
+                onAdd={addDraftUser}
+              />
+              <AddAliasForm
+                domain={domain.domain}
+                disabled={disabled || busy}
+                options={userOptions}
+                onAdd={addDraftAlias}
+              />
+            </div>
+            {message && <p className="mt-1.5 text-[11.5px] text-subtle">{message}</p>}
+          </Field>
         </div>
-      )}
 
-      <AddMemberForm
-        active={active}
-        domain={domain.domain}
-        disabled={disabled}
-        ownPubkey={ownPubkey}
-        onAssigned={async () => {
-          await load()
-          await onChanged()
-        }}
-      />
-      {message && <p className="mt-1.5 text-[11.5px] text-subtle">{message}</p>}
-    </Field>
+        <aside className="min-w-0">
+          <div className="sticky top-2 rounded-lg border border-border bg-card p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-[12px] font-semibold">Cart</h3>
+              {total?.hasChanges && (
+                <button
+                  type="button"
+                  onClick={() => setDraft({ members: [], aliases: [] })}
+                  disabled={busy}
+                  className="text-[10.5px] text-subtle underline hover:text-foreground"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {seats && (
+              <div className="mb-3 space-y-0.5 font-mono text-[10.5px] text-subtle">
+                <div>
+                  User seats: {seats.member_seats?.used ?? seats.used} used /{' '}
+                  {seats.member_seats?.total ?? seats.total} total
+                </div>
+                <div>
+                  Aliases: {seats.aliases?.used ?? seats.domain_used ?? 0} used /{' '}
+                  {seats.aliases?.total ?? 0} total
+                </div>
+              </div>
+            )}
+
+            {!total?.hasChanges ? (
+              <p className="text-[11px] leading-relaxed text-subtle">
+                {total?.firstPurchase
+                  ? 'Your first cart needs at least one user seat and one alias. Add them here to see the price breakup.'
+                  : 'Add a user or an alias to see the price breakup here. Nothing is applied until you pay.'}
+              </p>
+            ) : paying ? (
+              <div>
+                <PaymentSheet
+                  order={paying}
+                  signer={signer}
+                  priceUsd={paying && 'priceUsd' in paying ? (paying.priceUsd ?? null) : null}
+                  onPaid={() => void paid()}
+                />
+                <button
+                  type="button"
+                  onClick={() => setPaying(null)}
+                  className="mt-2 text-[11px] text-subtle underline"
+                >
+                  Cancel payment
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5 text-[11.5px]">
+                  {total.seatLine && (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span>
+                        {total.seatLine.count} × user seat
+                        {total.seatLine.unitUsdCents != null && (
+                          <span className="text-subtle"> ({formatUsd(total.seatLine.unitUsdCents)})</span>
+                        )}
+                      </span>
+                      <span className="font-mono">
+                        {total.seatLine.totalUsdCents != null
+                          ? formatUsd(total.seatLine.totalUsdCents)
+                          : total.seatLine.totalSats != null
+                            ? formatSats(total.seatLine.totalSats, 'sats')
+                            : '…'}
+                      </span>
+                    </div>
+                  )}
+                  {total.aliasLine && (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span>
+                        {total.aliasLine.count} × alias
+                        {total.aliasLine.unitUsdCents != null && (
+                          <span className="text-subtle"> ({formatUsd(total.aliasLine.unitUsdCents)})</span>
+                        )}
+                      </span>
+                      <span className="font-mono">
+                        {total.aliasLine.totalUsdCents != null
+                          ? formatUsd(total.aliasLine.totalUsdCents)
+                          : total.aliasLine.totalSats != null
+                            ? formatSats(total.aliasLine.totalSats, 'sats')
+                            : '…'}
+                      </span>
+                    </div>
+                  )}
+                  {total.firstPurchase && total.neededSeats > 0 && (
+                    <p className="text-[10.5px] text-subtle">
+                      First purchase includes your own user seat.
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-2 flex items-baseline justify-between border-t border-border pt-2 text-[12.5px] font-semibold">
+                  <span>Total</span>
+                  <span className="font-mono">
+                    {total.totalUsdCents != null
+                      ? formatUsd(total.totalUsdCents)
+                      : total.totalSats != null
+                        ? formatSats(total.totalSats, 'sats')
+                        : '…'}
+                  </span>
+                </div>
+                {total.totalSats != null && total.totalUsdCents != null && (
+                  <div className="text-right font-mono text-[10px] text-subtle">
+                    {formatSats(total.totalSats, 'sats')}
+                  </div>
+                )}
+                {total.needsFirstAlias ? (
+                  <p className="mt-2 text-[10.5px] leading-relaxed text-amber-700">
+                    Your first cart needs at least one user seat and one alias.
+                    Add an alias to continue.
+                  </p>
+                ) : purchasesPaused ? (
+                  <p className="mt-2 text-[10.5px] leading-relaxed text-amber-700">
+                    Purchases are temporarily paused. Your cart is saved here
+                    until buying is available again.
+                  </p>
+                ) : STORE_BUILD ? (
+                  <p className="mt-2 text-[10.5px] leading-relaxed text-subtle">
+                    Workspace purchases are not available in the app yet. Use the
+                    web app to buy seats and aliases.
+                  </p>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="mt-2 w-full justify-center"
+                    disabled={busy || !pricing || total.totalSats == null || !total.canCheckout}
+                    onClick={() =>
+                      pricing &&
+                      setPaying({
+                        product: 'workspace',
+                        domain: domain.domain,
+                        seats: total.neededSeats,
+                        aliases: total.neededAliases,
+                        cart: draft,
+                        priceSats: total.totalSats ?? undefined,
+                        priceUsd: total.totalUsdCents ?? undefined,
+                      })
+                    }
+                  >
+                    Generate invoice
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
   )
 }
 
-/**
- * Assign an address to an identity.
- *
- * Accepts an npub or a hex pubkey because an admin copying an identity out of a
- * nostr client will almost always have the npub, while the backend takes hex —
- * both are shown, and "Use my identity" fills in the signed-in account so the
- * common case is one tap plus a name.
- */
-export function AddMemberForm({
-  active,
+/** Stage a new user (identity + role) in the cart. */
+export function AddUserForm({
   domain,
   disabled,
   ownPubkey,
-  onAssigned,
+  onAdd,
 }: {
-  active: ActiveSigner
   domain: string
   disabled: boolean
   ownPubkey: string | null
-  onAssigned: () => Promise<void> | void
+  onAdd: (pubkey: string, role: 'member' | 'admin' | 'owner') => boolean
 }) {
-  const [name, setName] = useState('')
   const [pubkey, setPubkey] = useState('')
   const [role, setRole] = useState<'member' | 'admin' | 'owner'>('member')
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const ownNpub = ownPubkey ? nip19.npubEncode(ownPubkey) : null
 
-  async function assign() {
-    setBusy(true)
+  function add() {
+    const decoded = decodePubkey(pubkey.trim())
+    if (!decoded) {
+      setError('Enter an npub (starts with npub1…) or a 64-character hex pubkey.')
+      return
+    }
     setError(null)
-    try {
-      const decoded = decodePubkey(pubkey.trim())
-      if (!decoded) {
-        setError('Enter an npub (starts with npub1…) or a 64-character hex pubkey.')
-        return
-      }
-      const localPart = name.trim().toLowerCase()
-      if (!localPart) {
-        setError('Enter the address name (the part before @).')
-        return
-      }
-      await assignMember(active, domain, { pubkey: decoded, name: localPart, role })
+    if (onAdd(decoded, role)) {
       setPubkey('')
-      setName('')
-      await onAssigned()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
+      setRole('member')
     }
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2 rounded-md border border-input p-2.5">
+      <div className="text-[11px] font-medium">Add user</div>
       <div className="flex flex-col gap-2 sm:flex-row">
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="address name"
-          aria-label="Address name"
-          className={inputClass}
-          disabled={disabled || busy}
-        />
         <input
           value={pubkey}
           onChange={(e) => setPubkey(e.target.value)}
           placeholder="npub1… or hex pubkey"
           aria-label="Identity pubkey"
           className={inputClass}
-          disabled={disabled || busy}
+          disabled={disabled}
         />
         <select
           value={role}
           onChange={(e) => setRole(e.target.value as 'member' | 'admin' | 'owner')}
           aria-label="Role"
           className={`${inputClass} sm:w-28`}
-          disabled={disabled || busy}
+          disabled={disabled}
         >
           <option value="member">Member</option>
           <option value="admin">Admin</option>
           <option value="owner">Owner</option>
         </select>
-        <Button
-          size="sm"
-          onClick={() => void assign()}
-          disabled={disabled || busy || !name.trim() || !pubkey.trim()}
-        >
+        <Button size="sm" onClick={add} disabled={disabled || !pubkey.trim()}>
           <PlusIcon className="h-3.5 w-3.5" />
-          Assign
+          Add to cart
         </Button>
       </div>
-
       {ownNpub && (
         <button
           type="button"
           onClick={() => setPubkey(ownNpub)}
-          disabled={disabled || busy}
+          disabled={disabled}
           className="self-start text-[11px] text-subtle underline hover:text-foreground disabled:opacity-50"
         >
           Add my identity
         </button>
       )}
-
       <p className="text-[10.5px] leading-relaxed text-subtle">
         An npub is a Nostr identity in bech32 form; the hex key is the same key
-        in raw form. Either works — paste whichever your Nostr client shows.
-        You can add several addresses to the same identity. Each person uses one
-        member seat; each seat includes two addresses, and an address can be
-        shared by several people.
+        in raw form. Either works. You will assign aliases on {domain} to this
+        user below.
       </p>
+      {error && <p className="text-[11.5px] text-destructive">{error}</p>}
+    </div>
+  )
+}
 
+/** Stage a new alias assigned to one or more users (active or pending). */
+export function AddAliasForm({
+  domain,
+  disabled,
+  options,
+  onAdd,
+}: {
+  domain: string
+  disabled: boolean
+  options: Array<{ pubkey: string; label: string; pending: boolean }>
+  onAdd: (localPart: string, holders: string[]) => boolean
+}) {
+  const [localPart, setLocalPart] = useState('')
+  const [holders, setHolders] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+
+  function toggle(pubkey: string) {
+    setHolders((current) =>
+      current.includes(pubkey) ? current.filter((p) => p !== pubkey) : [...current, pubkey],
+    )
+  }
+
+  function add() {
+    if (!LOCAL_PART_RE.test(localPart.trim().toLowerCase())) {
+      setError('Enter the alias name (the part before @).')
+      return
+    }
+    if (holders.length === 0) {
+      setError('Choose at least one user for this alias.')
+      return
+    }
+    setError(null)
+    if (onAdd(localPart, holders)) {
+      setLocalPart('')
+      setHolders([])
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-input p-2.5">
+      <div className="text-[11px] font-medium">Assign alias</div>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-1 items-center gap-1 rounded border border-input bg-background px-2">
+          <input
+            value={localPart}
+            onChange={(e) => setLocalPart(e.target.value)}
+            placeholder="alias"
+            aria-label="Alias name"
+            className="min-w-0 flex-1 bg-transparent py-1.5 text-[12px] outline-none"
+            disabled={disabled}
+          />
+          <span className="flex-none font-mono text-[11px] text-subtle">@{domain}</span>
+        </div>
+        <Button size="sm" onClick={add} disabled={disabled || !localPart.trim() || holders.length === 0}>
+          <PlusIcon className="h-3.5 w-3.5" />
+          Add to cart
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Alias users">
+        {options.map((o) => {
+          const checked = holders.includes(o.pubkey)
+          return (
+            <label
+              key={o.pubkey}
+              className={[
+                'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]',
+                checked
+                  ? 'border-primary bg-primary/10 text-foreground'
+                  : 'border-input text-subtle hover:text-foreground',
+              ].join(' ')}
+            >
+              <input
+                type="checkbox"
+                className="h-3 w-3 accent-primary"
+                checked={checked}
+                onChange={() => toggle(o.pubkey)}
+                disabled={disabled}
+              />
+              {o.label}
+            </label>
+          )
+        })}
+      </div>
+      <p className="text-[10.5px] leading-relaxed text-subtle">
+        Choose the users who should receive mail at this alias. One alias costs
+        the same however many users share it.
+      </p>
       {error && <p className="text-[11.5px] text-destructive">{error}</p>}
     </div>
   )

@@ -75,16 +75,13 @@ suite("read endpoints (real Postgres)", () => {
         domain: "acme.test",
         owner_pubkey: A,
         status: "active",
-        term_started_at: new Date(),
-        term_expires_at: new Date(Date.now() + 365 * 86_400_000),
         member_seats_total: 3,
+        alias_credits_total: 5,
       },
       {
         domain: "old.test",
         owner_pubkey: A,
         status: "suspended",
-        term_started_at: new Date(),
-        term_expires_at: new Date(Date.now() + 365 * 86_400_000),
       },
       { domain: "new.test", owner_pubkey: A, status: "pending" },
     ]);

@@ -1,6 +1,5 @@
 import type { Knex } from "knex";
 import type { ImportPlan, ImportReport } from "./plan.js";
-import { termActive } from "../account/seats.js";
 
 /**
  * Write an import plan into the mail service's database.
@@ -95,13 +94,6 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
   const domainIdByName = new Map<string, number>();
   const domainIdByLegacy = new Map<number, number>();
   for (const d of plan.domains) {
-    // A new active domain needs a term or its addresses would stop resolving.
-    // The backend's first paid order is the real anchor; the import does not
-    // have it, so use the verification/creation time and let the billing
-    // handoff correct it later.
-    const termStart =
-      d.status === "active" ? (d.verified_at ?? d.created_at ?? new Date()) : null;
-    const termEnd = termStart ? new Date(new Date(termStart).getTime() + 365 * 86_400_000) : null;
     const [row] = await trx("domains")
       // The backend's created_at is nullable; ours is not.
       .insert({
@@ -109,13 +101,11 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
         created_at: d.created_at ?? now,
         updated_at: now,
         member_seats_total: d.seats_total,
-        address_pack_credits: 0,
-        term_started_at: termStart,
-        term_expires_at: termEnd,
+        alias_credits_total: 0,
       })
       .onConflict("legacy_id")
-      // Terms, member seats and packs are managed here after the switch. An
-      // import must not lower a native purchase.
+      // Seats and aliases are managed here after the switch. An import must
+      // not lower a native purchase.
       .merge(["domain", "owner_pubkey", "status", "dns_token", "verified_at", "updated_at"])
       .returning(["id", "domain"]);
     domainIdByName.set(row.domain, row.id);
@@ -289,10 +279,10 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
       });
   }
 
-  // --- Domain entitlements. The old per-domain `seats_total` becomes member
-  // seats. Each domain also gets enough permanent address credits to cover
-  // the addresses it already has, so an import never puts a live address over
-  // capacity. Existing native packs are never lowered.
+  // --- Domain entitlements. The old per-domain `seats_total` becomes user
+  // seats. Each domain also gets enough alias credits to cover the addresses
+  // it already has, so an import never puts a live address over capacity.
+  // Existing native purchases are never lowered.
   for (const d of plan.domains) {
     const domainId = domainIdByLegacy.get(d.legacy_id);
     if (domainId == null) continue;
@@ -305,18 +295,15 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
         .where({ domain_id: domainId, status: "active" })
         .count<{ count: string }[]>("id as count")
         .first(),
-      trx("domains").where({ id: domainId }).first("member_seats_total", "address_pack_credits", "term_expires_at"),
+      trx("domains").where({ id: domainId }).first("member_seats_total", "alias_credits_total"),
     ]);
     const addressCount = Number(addresses?.count ?? 0);
-    const used = termActive(current?.term_expires_at) ? Number(members?.count ?? 0) : 0;
+    const used = d.status === "active" ? Number(members?.count ?? 0) : 0;
     const total = Math.max(Number(current?.member_seats_total ?? 0), d.seats_total);
-    const credits = Math.max(
-      Number(current?.address_pack_credits ?? 0),
-      Math.max(0, addressCount - 2 * used),
-    );
+    const credits = Math.max(Number(current?.alias_credits_total ?? 0), addressCount);
     await trx("domains").where({ id: domainId }).update({
       member_seats_total: total,
-      address_pack_credits: credits,
+      alias_credits_total: credits,
       seats_total: total,
       seats_used: used,
       updated_at: now,

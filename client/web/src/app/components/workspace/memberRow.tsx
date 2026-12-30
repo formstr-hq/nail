@@ -66,8 +66,9 @@ export function MemberRow({
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="truncate font-mono text-[11px]">
-            {addresses.length === 0 && <span className="text-subtle">no address yet</span>}
-            {addresses.length > 0 && `${addresses.length} address${addresses.length === 1 ? '' : 'es'}`}
+            {addresses.length === 0 && <span className="text-subtle">no alias yet</span>}
+            {addresses.length > 0 &&
+              `${addresses.length} alias${addresses.length === 1 ? '' : 'es'}`}
           </div>
           <div className="truncate font-mono text-[10px] text-subtle" title={member.pubkey}>
             {shortPubkey(member.pubkey)}

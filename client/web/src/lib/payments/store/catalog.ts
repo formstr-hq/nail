@@ -1,6 +1,6 @@
 import { getMailTiers, type MailTier } from '@/lib/api'
 import type { PayOrder } from '../types'
-import { fetchAddressPacks, fetchSeatPacks, type StorePlatform } from './api'
+import { fetchAliasPacks, fetchSeatPacks, type StorePlatform } from './api'
 import { currentPlatform, initStore, type ProductKind } from './iap'
 
 export interface Sku {
@@ -14,7 +14,7 @@ export function mailSku(tier: MailTier | null | undefined, platform: StorePlatfo
   return id ? { id, kind: 'non_consumable' } : null
 }
 
-/** The SKU for a seat pack on this platform. */
+/** The SKU for a user-seat pack on this platform. */
 export async function packSku(
   seats: number,
   platform: StorePlatform = currentPlatform(),
@@ -24,12 +24,12 @@ export async function packSku(
   return id ? { id, kind: 'consumable' } : null
 }
 
-/** The SKU for an address pack on this platform. */
-export async function addressPackSku(
-  packs: number,
+/** The SKU for an alias pack on this platform. */
+export async function aliasPackSku(
+  aliases: number,
   platform: StorePlatform = currentPlatform(),
 ): Promise<Sku | null> {
-  const pack = (await fetchAddressPacks()).find((p) => p.packs === packs)
+  const pack = (await fetchAliasPacks()).find((p) => p.aliases === aliases)
   const id = pack?.[platform]
   return id ? { id, kind: 'consumable' } : null
 }
@@ -42,10 +42,10 @@ export async function addressPackSku(
 export async function initCatalog(): Promise<void> {
   const platform = currentPlatform()
   const skus: Sku[] = []
-  const [tiers, packs, addressPacks] = await Promise.allSettled([
+  const [tiers, packs, aliasPacks] = await Promise.allSettled([
     getMailTiers(),
     fetchSeatPacks(),
-    fetchAddressPacks(),
+    fetchAliasPacks(),
   ])
   if (tiers.status === 'fulfilled') {
     for (const tier of tiers.value) {
@@ -59,8 +59,8 @@ export async function initCatalog(): Promise<void> {
       if (id) skus.push({ id, kind: 'consumable' })
     }
   }
-  if (addressPacks.status === 'fulfilled') {
-    for (const pack of addressPacks.value) {
+  if (aliasPacks.status === 'fulfilled') {
+    for (const pack of aliasPacks.value) {
       const id = pack[platform]
       if (id) skus.push({ id, kind: 'consumable' })
     }
@@ -71,8 +71,7 @@ export async function initCatalog(): Promise<void> {
 /** The SKU an order is for. */
 export async function skuForOrder(order: PayOrder, tier: MailTier | null | undefined): Promise<Sku | null> {
   if (order.product === 'mail') return mailSku(tier)
-  if (!('packSeats' in order)) return null
-  return order.kind === 'address_pack'
-    ? addressPackSku(order.packSeats)
-    : packSku(order.packSeats)
+  if ('packSeats' in order) return packSku(order.packSeats)
+  if ('packAliases' in order) return aliasPackSku(order.packAliases)
+  return null
 }

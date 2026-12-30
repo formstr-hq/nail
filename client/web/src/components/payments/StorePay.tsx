@@ -93,7 +93,12 @@ export default function StorePay({ order, signer, tier, onResult, onError }: Met
     return <p className="py-4 text-center text-sm text-gray-500">This purchase isn't available on this device.</p>
   }
 
-  const label = order.product === 'mail' ? `Mail · ${order.nip05}` : `Seats · ${order.domain}`
+  const label =
+    order.product === 'mail'
+      ? `Mail · ${order.nip05}`
+      : 'packAliases' in order
+        ? `Aliases · ${order.domain}`
+        : `User seats · ${order.domain}`
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between rounded-xl border border-black/10 bg-white p-4">

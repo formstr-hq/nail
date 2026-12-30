@@ -34,13 +34,13 @@ describe('lightning api', () => {
     expect((init.headers as Record<string, string>).Authorization).toMatch(/^Nostr /)
   })
 
-  it('requests a seat invoice for the domain and count', async () => {
-    const spy = mockFetch({ invoice: 'x', paymentHash: 'h', amount: 900, seats: 10, pricePerSeatSats: 90 })
-    const inv = await createSeatInvoice(signer, 'acme.com', 10)
-    expect(inv.pricePerSeatSats).toBe(90)
+  it('requests a cart invoice for seats and aliases', async () => {
+    const spy = mockFetch({ invoice: 'x', paymentHash: 'h', amount: 1040, seats: 10, aliases: 4 })
+    const inv = await createSeatInvoice(signer, 'acme.com', 10, 4)
+    expect(inv).toMatchObject({ seats: 10, aliases: 4 })
     const [url, init] = spy.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toContain('/api/workspace/generate-invoice')
-    expect(JSON.parse(String(init.body))).toEqual({ domain: 'acme.com', seats: 10 })
+    expect(JSON.parse(String(init.body))).toEqual({ domain: 'acme.com', seats: 10, aliases: 4 })
   })
 
   it("surfaces the server's own message on failure", async () => {
@@ -70,9 +70,12 @@ describe('lightning api', () => {
       await orderSats({ product: 'mail', pubkey: 'p', nip05: 'a@b', tierId: 'base' }, tier),
     ).toEqual({ amount: 1000, unit: 'sats' })
 
-    mockFetch({ pricePerSeatSats: 90, minSeats: 1, maxSeats: 100 })
-    expect(await orderSats({ product: 'workspace', domain: 'acme.com', seats: 10 })).toEqual({
-      amount: 900,
+    mockFetch({
+      seat: { priceSats: 90, priceUsdCents: 99, maxQuantity: 1000 },
+      alias: { priceSats: 30, priceUsdCents: 49, maxQuantity: 1000 },
+    })
+    expect(await orderSats({ product: 'workspace', domain: 'acme.com', seats: 10, aliases: 4 })).toEqual({
+      amount: 900 + 120,
       unit: 'sats',
     })
   })

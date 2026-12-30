@@ -33,23 +33,16 @@ export interface DomainDnsRecords {
 
 export type DomainStatus = 'pending' | 'active' | 'suspended'
 
-export interface DomainTerm {
-  started_at: string | null
-  expires_at: string | null
-  active: boolean
-}
-
 export interface MemberSeatView {
   total: number
   used: number
   available: number
 }
 
-export interface AddressCreditView {
+export interface AliasView {
+  total: number
   used: number
-  capacity: number
-  included: number
-  bought: number
+  available: number
 }
 
 export interface AddressHolder {
@@ -65,19 +58,15 @@ export interface WorkspaceDomain {
   status: DomainStatus
   dns_token?: string | null
   verified_at?: string | null
-  /**
-   * Legacy per-domain mirror. New UI reads `member_seats` and `addresses`.
-   */
+  /** Legacy per-domain mirror. New UI reads `member_seats` and `aliases`. */
   seats_total?: number
   seats_used?: number
-  /** The domain's paid term. Addresses stop resolving when it is not active. */
-  term?: DomainTerm
-  /** Member seats on this domain. */
+  /** User seats purchased for this domain. */
   member_seats?: MemberSeatView
-  /** Address credits on this domain. Shared addresses use one credit. */
-  addresses?: AddressCreditView
-  /** Active member rows to renew, even when the term has expired. */
-  members_to_renew?: number
+  /** Aliases purchased for this domain. Shared aliases use one. */
+  aliases?: AliasView
+  /** True until the domain's first workspace cart has been fulfilled. */
+  first_purchase?: boolean
   /** Legacy alias for `member_seats`, kept for older clients. */
   seat_pool?: SeatView
   created_at?: string
@@ -116,22 +105,20 @@ export interface WorkspaceMember {
 }
 
 export interface SeatView {
-  /** Member seats paid for on this domain. */
+  /** User seats paid for on this domain. */
   total: number
   /** Active members on this domain. */
   used: number
   /** Seats still free on this domain. */
   available: number
-  /** Active addresses on this domain (the old `domain_used` field). */
+  /** Active aliases on this domain (the old `domain_used` field). */
   domain_used?: number
   /** Present on the members response. */
   member_seats?: MemberSeatView
   /** Present on the members response. */
-  addresses?: AddressCreditView
-  /** Present on the members response. */
-  term?: DomainTerm
-  /** Active member rows to renew, even after the term has expired. */
-  members_to_renew?: number
+  aliases?: AliasView
+  /** True until the domain's first workspace cart has been fulfilled. */
+  first_purchase?: boolean
 }
 
 /** One domain in the workspace seat summary. */
@@ -141,9 +128,8 @@ export interface WorkspaceSeatDomain {
   total: number
   available: number
   member_seats: MemberSeatView
-  addresses: AddressCreditView
-  term: DomainTerm
-  members_to_renew: number
+  aliases: AliasView
+  first_purchase: boolean
 }
 
 /** Domain-scoped seat and credit summary across the owner's domains. */
@@ -372,7 +358,7 @@ export function revokeMemberAddress(
   )
 }
 
-/** Create an address with one or more holders. Uses one address credit. */
+/** Create an alias with one or more holders. Uses one alias credit. */
 export function createAddress(
   active: ActiveSigner,
   domain: string,

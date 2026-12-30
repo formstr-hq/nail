@@ -234,7 +234,7 @@ suite("payment handoff (real Postgres)", () => {
 
   describe("crediting member seats", () => {
     const domain = () =>
-      db("domains").where({ legacy_id: 5 }).first("member_seats_total", "seats_total", "seats_used", "address_pack_credits");
+      db("domains").where({ legacy_id: 5 }).first("member_seats_total", "seats_total", "seats_used", "alias_credits_total");
 
     it("adds member seats to the named domain", async () => {
       expect(await post("/internal/fulfil/seats", { order_ref: "ws:1", owner_pubkey: OWNER, seats: 3, domain_id: 5 })).toEqual({
@@ -269,102 +269,183 @@ suite("payment handoff (real Postgres)", () => {
     });
   });
 
-  describe("domain term", () => {
-    const term = (start: Date, end: Date) => ({
-      period_start: start.toISOString(),
-      period_end: end.toISOString(),
-    });
-
-    it("starts the term with the first payment, then extends without shortening it", async () => {
-      await db("domains").where({ domain: "acme.test" }).update({
-        term_started_at: null,
-        term_expires_at: null,
-        member_seats_total: 0,
+  describe("workspace carts", () => {
+    it("validates a cart and reports the seats/aliases it needs", async () => {
+      const res = await post("/internal/workspace/validate", {
+        domain: "acme.test",
+        seats: 2,
+        aliases: 1,
+        cart: {
+          members: [{ pubkey: B, role: "member" }],
+          aliases: [{ localPart: "team", holders: [B] }],
+        },
       });
-      const start = new Date();
-      const end = new Date(Date.now() + 365 * 86_400_000);
-      expect(await post("/internal/domains/acme.test/term", { order_ref: "term:1", ...term(start, end) })).toMatchObject({
+      expect(res).toMatchObject({
         status: 200,
-        body: { updated: true, already: false, domain: "acme.test" },
+        body: { ok: true, needed: { seats: 2, aliases: 1 } },
       });
-      expect(await db("domains").where({ domain: "acme.test" }).first("member_seats_total", "term_started_at", "term_expires_at")).toMatchObject({
-        member_seats_total: 1,
-      });
-      expect((await post("/internal/domains/acme.test/term", { order_ref: "term:1", ...term(start, end) })).body).toMatchObject({
-        updated: false,
-        already: true,
-      });
+      // An order that does not cover the cart is refused.
+      expect(
+        (await post("/internal/workspace/validate", {
+          domain: "acme.test",
+          seats: 0,
+          aliases: 1,
+          cart: {
+            members: [
+              { pubkey: B, role: "member" },
+              { pubkey: C, role: "member" },
+            ],
+            aliases: [{ localPart: "team", holders: [B, C] }],
+          },
+        })).status,
+      ).toBe(409);
 
-      // An extension keeps the original start, moves the end forward, and
-      // resets prepaid seats to the active member count.
-      await db("domains").where({ domain: "acme.test" }).update({ member_seats_total: 5 });
-      const later = new Date(end.getTime() + 365 * 86_400_000);
-      expect((await post("/internal/domains/acme.test/term", { order_ref: "term:2", kind: "extension", ...term(end, later) })).status).toBe(200);
-      expect(await db("domains").where({ domain: "acme.test" }).first("member_seats_total", "term_started_at", "term_expires_at")).toMatchObject({
-        member_seats_total: 1,
+      // The first cart also needs an alias (and the owner's seat).
+      const userOnly = await post("/internal/workspace/validate", {
+        domain: "acme.test",
+        seats: 2,
+        aliases: 0,
+        cart: { members: [{ pubkey: B, role: "member" }], aliases: [] },
+      });
+      expect(userOnly).toMatchObject({
+        status: 400,
+        body: { code: "first_cart_minimum" },
       });
     });
 
-    it("answers a quote with the remaining term and counts", async () => {
+    it("allows alias-only or user-only carts after the first purchase", async () => {
+      expect(
+        (await post("/internal/workspace/apply", {
+          order_ref: "ws:first:1",
+          domain: "acme.test",
+          seats: 1,
+          aliases: 1,
+          cart: {
+            members: [],
+            aliases: [{ localPart: "hello", holders: [OWNER] }],
+          },
+        })).status,
+      ).toBe(200);
+
+      expect(
+        await post("/internal/workspace/validate", {
+          domain: "acme.test",
+          seats: 0,
+          aliases: 1,
+          cart: {
+            members: [],
+            aliases: [{ localPart: "sales", holders: [OWNER] }],
+          },
+        }),
+      ).toMatchObject({ status: 200, body: { ok: true, needed: { seats: 0, aliases: 1 } } });
+
+      expect(
+        await post("/internal/workspace/validate", {
+          domain: "acme.test",
+          seats: 1,
+          aliases: 0,
+          cart: {
+            members: [{ pubkey: B, role: "member" }],
+            aliases: [],
+          },
+        }),
+      ).toMatchObject({ status: 200, body: { ok: true, needed: { seats: 1, aliases: 0 } } });
+    });
+
+    it("applies a paid cart once: credits seats/aliases and creates users and aliases", async () => {
+      const created = await post("/internal/workspace/apply", {
+        order_ref: "ws:cart:1",
+        domain: "acme.test",
+        seats: 2,
+        aliases: 2,
+        cart: {
+          members: [{ pubkey: B, role: "member" }],
+          aliases: [
+            { localPart: "team", holders: [OWNER, B] },
+            { localPart: "sales", holders: [B] },
+          ],
+        },
+      });
+      expect(created).toMatchObject({
+        status: 200,
+        body: {
+          applied: true,
+          already: false,
+          entitlements: {
+            member_seats: { total: 4, used: 2, available: 2 },
+            aliases: { total: 2, used: 2, available: 0 },
+          },
+        },
+      });
+      expect(await db("workspace_members").where({ pubkey: B }).first("status")).toEqual({ status: "active" });
+      expect(await resolves("team@acme.test")).toBe(OWNER);
+      expect(await resolves("sales@acme.test")).toBe(B);
+
+      const replay = await post("/internal/workspace/apply", {
+        order_ref: "ws:cart:1",
+        domain: "acme.test",
+        seats: 2,
+        aliases: 2,
+        cart: {
+          members: [{ pubkey: B, role: "member" }],
+          aliases: [{ localPart: "team", holders: [OWNER, B] }],
+        },
+      });
+      expect(replay).toMatchObject({ status: 200, body: { applied: false, already: true } });
+      expect(await db("domains").where({ legacy_id: 5 }).first("alias_credits_total")).toEqual({
+        alias_credits_total: 2,
+      });
+    });
+
+    it("credits an alias-only store purchase on a fresh domain without refusing at apply", async () => {
+      await db("domains").where({ domain: "acme.test" }).update({
+        member_seats_total: 0,
+        alias_credits_total: 0,
+      });
+      const res = await post("/internal/workspace/apply", {
+        order_ref: "store:alias:1",
+        domain: "acme.test",
+        seats: 0,
+        aliases: 2,
+        cart: { members: [], aliases: [] },
+      });
+      expect(res).toMatchObject({
+        status: 200,
+        body: { applied: true, already: false },
+      });
+      expect(await db("domains").where({ legacy_id: 5 }).first("alias_credits_total")).toEqual({
+        alias_credits_total: 2,
+      });
+    });
+
+    it("rejects a cart whose alias is already taken", async () => {
+      const [address] = await db("addresses")
+        .insert({ local_part: "taken", domain: "acme.test", status: "active" })
+        .returning("id");
+      await db("address_holders").insert({ address_id: address.id, pubkey: OWNER, status: "active", is_public: true });
+      const res = await post("/internal/workspace/apply", {
+        order_ref: "ws:cart:2",
+        domain: "acme.test",
+        seats: 1,
+        aliases: 2,
+        cart: {
+          members: [{ pubkey: B, role: "member" }],
+          aliases: [
+            { localPart: "taken", holders: [B] },
+            { localPart: "fresh", holders: [B] },
+          ],
+        },
+      });
+      expect(res.status).toBe(409);
+      expect(await db("workspace_order_credits").where({ order_ref: "ws:cart:2" }).first()).toBeUndefined();
+    });
+
+    it("answers a quote with the counts", async () => {
       const res = await fetch(`${base}/internal/domains/acme.test/quote`, { headers: { authorization: `Bearer ${KEY}` } });
       const body = await res.json();
       expect(body.domain).toBe("acme.test");
       expect(body.member_seats).toEqual({ total: 2, used: 1, available: 1 });
-      expect(body.addresses).toEqual({ used: 0, capacity: 2, included: 2, bought: 0 });
-      expect(body.remaining_days).toBeGreaterThan(0);
-    });
-  });
-
-  describe("member seats", () => {
-    const period = () => {
-      const start = new Date();
-      const end = new Date(Date.now() + 180 * 86_400_000);
-      return { period_start: start.toISOString(), period_end: end.toISOString() };
-    };
-
-    it("reserves, fulfils and replays a pro-rata member seat once", async () => {
-      expect(await post("/internal/members/reserve", { order_ref: "member:1", domain: "acme.test", pubkey: B })).toEqual({
-        status: 200,
-        body: { reserved: true, already: false, domain: "acme.test", pubkey: B },
-      });
-      const fulfilled = await post("/internal/members", { order_ref: "member:1", domain: "acme.test", pubkey: B, ...period() });
-      expect(fulfilled).toEqual({
-        status: 200,
-        body: { activated: true, already: false, domain: "acme.test", pubkey: B },
-      });
-      expect(await db("workspace_members").where({ pubkey: B }).first("status")).toEqual({ status: "active" });
-      expect(await db("domains").where({ legacy_id: 5 }).first("member_seats_total")).toEqual({ member_seats_total: 3 });
-
-      expect((await post("/internal/members", { order_ref: "member:1", domain: "acme.test", pubkey: B, ...period() })).body).toEqual({
-        activated: true,
-        already: true,
-        domain: "acme.test",
-        pubkey: B,
-      });
-      expect(await db("domains").where({ legacy_id: 5 }).first("member_seats_total")).toEqual({ member_seats_total: 3 });
-    });
-
-    it("releases an unpaid reservation without consuming a seat", async () => {
-      await post("/internal/members/reserve", { order_ref: "member:2", domain: "acme.test", pubkey: C });
-      expect(await post("/internal/members/release", { order_ref: "member:2" })).toEqual({ status: 200, body: { released: true } });
-      expect(await db("workspace_members").where({ pubkey: C }).first("status")).toEqual({ status: "revoked" });
-      expect(await db("domains").where({ legacy_id: 5 }).first("member_seats_total")).toEqual({ member_seats_total: 2 });
-    });
-  });
-
-  describe("address packs", () => {
-    it("credits a pack once and expands the domain's address capacity", async () => {
-      expect(await post("/internal/address-packs", { order_ref: "pack:1", domain: "acme.test", quantity: 3 })).toEqual({
-        status: 200,
-        body: { credited: true, already: false, domain: "acme.test" },
-      });
-      expect(await db("domains").where({ legacy_id: 5 }).first("address_pack_credits")).toEqual({ address_pack_credits: 3 });
-      expect((await post("/internal/address-packs", { order_ref: "pack:1", domain: "acme.test", quantity: 3 })).body).toEqual({
-        credited: true,
-        already: true,
-        domain: "acme.test",
-      });
-      expect(await db("domains").where({ legacy_id: 5 }).first("address_pack_credits")).toEqual({ address_pack_credits: 3 });
+      expect(body.aliases).toEqual({ total: 0, used: 0, available: 0 });
     });
   });
 
@@ -382,10 +463,10 @@ suite("payment handoff (real Postgres)", () => {
       domain: "acme.test",
       owner_pubkey: OWNER,
       status: "active",
+      managers: [OWNER],
       entitlements: {
-        term: { active: true },
         member_seats: { total: 2, used: 1, available: 1 },
-        addresses: { used: 0, capacity: 2, included: 2, bought: 0 },
+        aliases: { total: 0, used: 0, available: 0 },
       },
     });
     const missing = await fetch(`${base}/internal/domains/none.test`, { headers: { authorization: `Bearer ${KEY}` } });

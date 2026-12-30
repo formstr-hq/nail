@@ -6,12 +6,15 @@ import type { Knex } from "knex";
  * - An address may have several active holders. The one-live-holder index is
  *   replaced by one live row per (address, holder), plus one public holder
  *   per address for NIP-05 and WKD.
- * - Member seats and address credits are counted per domain. A member seat
- *   includes two address credits; packs add more. The owner-level seat pool
- *   is kept as `legacy_seat_pools` for the data backfill and parity scripts;
- *   no code reads it for entitlement decisions.
- * - Each domain has a one-year term. The first payment starts it; a member
- *   add beyond the prepaid seats is charged pro rata by the backend.
+ * - User seats and aliases are sold separately. Each domain carries the
+ *   number of purchased seats (`member_seats_total`) and aliases
+ *   (`alias_credits_total`); there are no included credits, packs, terms or
+ *   pro-rata charges.
+ * - A paid cart is applied once per backend order reference and recorded in
+ *   `workspace_order_credits` for idempotent replays.
+ * - The legacy owner-level seat pool is kept as `legacy_seat_pools` for the
+ *   data backfill and parity scripts; no code reads it for entitlement
+ *   decisions.
  *
  * No data is backfilled or modified here. After applying this migration run:
  *
@@ -31,60 +34,27 @@ export async function up(knex: Knex): Promise<void> {
     "create unique index address_holders_one_public on address_holders (address_id) where is_public and status = 'active'",
   );
 
-  // ---------------------------------------------------------------- members
-  await knex.raw("alter table workspace_members drop constraint workspace_members_status");
-  await knex.raw(
-    "alter table workspace_members add constraint workspace_members_status check (status in ('invited','active','expired','revoked'))",
-  );
-  await knex.schema.alterTable("workspace_members", (t) => {
-    // The order that created this membership, while a pro-rata add is pending.
-    t.text("order_ref");
-    t.timestamp("reserved_until", { useTz: true });
-  });
-  await knex.raw(
-    "create unique index workspace_members_order_ref on workspace_members (order_ref) where order_ref is not null",
-  );
-
   // ---------------------------------------------------------------- domains
   await knex.schema.alterTable("domains", (t) => {
-    t.timestamp("term_started_at", { useTz: true });
-    t.timestamp("term_expires_at", { useTz: true });
     t.integer("member_seats_total").notNullable().defaultTo(0);
-    t.integer("address_pack_credits").notNullable().defaultTo(0);
+    t.integer("alias_credits_total").notNullable().defaultTo(0);
   });
 
-  // ---------------------------------------------------------------- credits
-  await knex.schema.createTable("domain_term_credits", (t) => {
+  // ---------------------------------------------------------------- purchases
+  // One row per fulfilled workspace cart. The unique order_ref makes the
+  // backend's outbox delivery idempotent; `cart` keeps the assignments the
+  // order applied for audit and replay answers.
+  await knex.schema.createTable("workspace_order_credits", (t) => {
     t.increments("id").primary();
     t.text("order_ref").notNullable().unique();
     t.integer("domain_id").notNullable().references("id").inTable("domains").onDelete("CASCADE");
-    t.text("kind").notNullable();
-    t.timestamp("period_start", { useTz: true }).notNullable();
-    t.timestamp("period_end", { useTz: true }).notNullable();
+    t.integer("seats").notNullable().defaultTo(0);
+    t.integer("aliases").notNullable().defaultTo(0);
+    t.jsonb("cart");
     t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-    t.check("kind in ('onboarding','extension')", [], "domain_term_credits_kind");
-  });
-
-  await knex.schema.createTable("member_seat_credits", (t) => {
-    t.increments("id").primary();
-    t.text("order_ref").notNullable().unique();
-    t.integer("domain_id").notNullable().references("id").inTable("domains").onDelete("CASCADE");
-    t.text("pubkey").notNullable();
-    t.text("kind").notNullable();
-    t.timestamp("period_start", { useTz: true }).notNullable();
-    t.timestamp("period_end", { useTz: true }).notNullable();
-    t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-    t.index(["domain_id", "pubkey"]);
-    t.check("kind in ('onboarding','pro_rata','renewal','seat_pack')", [], "member_seat_credits_kind");
-  });
-
-  await knex.schema.createTable("address_pack_credits", (t) => {
-    t.increments("id").primary();
-    t.text("order_ref").notNullable().unique();
-    t.integer("domain_id").notNullable().references("id").inTable("domains").onDelete("CASCADE");
-    t.integer("quantity").notNullable();
-    t.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-    t.check("quantity > 0", [], "address_pack_credits_positive");
+    t.check("seats >= 0", [], "workspace_order_credits_seats");
+    t.check("aliases >= 0", [], "workspace_order_credits_aliases");
+    t.check("seats + aliases > 0", [], "workspace_order_credits_positive");
   });
 
   // Preserve the old owner-level pool as read-only legacy input for the
@@ -96,28 +66,12 @@ export async function up(knex: Knex): Promise<void> {
 }
 
 export async function down(knex: Knex): Promise<void> {
-  await knex.schema.dropTableIfExists("address_pack_credits");
-  await knex.schema.dropTableIfExists("member_seat_credits");
-  await knex.schema.dropTableIfExists("domain_term_credits");
+  await knex.schema.dropTableIfExists("workspace_order_credits");
 
   await knex.schema.alterTable("domains", (t) => {
-    t.dropColumn("address_pack_credits");
+    t.dropColumn("alias_credits_total");
     t.dropColumn("member_seats_total");
-    t.dropColumn("term_expires_at");
-    t.dropColumn("term_started_at");
   });
-
-  await knex.raw("drop index if exists workspace_members_order_ref");
-  await knex.schema.alterTable("workspace_members", (t) => {
-    t.dropColumn("reserved_until");
-    t.dropColumn("order_ref");
-  });
-  await knex.raw("alter table workspace_members drop constraint workspace_members_status");
-  // NOT VALID: rolling back the schema must not rewrite expired member rows.
-  // New rows still have to satisfy the pre-007 status set.
-  await knex.raw(
-    "alter table workspace_members add constraint workspace_members_status check (status in ('invited','active','revoked')) not valid",
-  );
 
   await knex.raw("drop index if exists address_holders_one_public");
   await knex.raw("drop index if exists address_holders_live_holder");

@@ -226,21 +226,21 @@ suite("workspace sharing billing backfill (real Postgres)", () => {
     const acme = await db("domains").where({ domain: "acme.test" }).first();
     expect(acme).toMatchObject({
       member_seats_total: 0,
-      address_pack_credits: 0,
-      term_started_at: null,
-      term_expires_at: null,
+      alias_credits_total: 0,
       seats_total: 2,
       seats_used: 1,
     });
+    expect(await db.schema.hasColumn("domains", "term_expires_at")).toBe(false);
     expect(await db("address_holders").where({ is_public: true })).toHaveLength(0);
     expect(await db.schema.hasTable("seat_pools")).toBe(false);
     expect(await db("legacy_seat_pools").where({ owner_pubkey: OWNER }).first()).toMatchObject({
       seats_total: 5,
       seats_used: 3,
     });
-    expect(await db.schema.hasTable("domain_term_credits")).toBe(true);
-    expect(await db.schema.hasTable("member_seat_credits")).toBe(true);
-    expect(await db.schema.hasTable("address_pack_credits")).toBe(true);
+    expect(await db.schema.hasTable("workspace_order_credits")).toBe(true);
+    expect(await db.schema.hasTable("domain_term_credits")).toBe(false);
+    expect(await db.schema.hasTable("member_seat_credits")).toBe(false);
+    expect(await db.schema.hasTable("address_pack_credits")).toBe(false);
   });
 
   it("backfills all data, is idempotent and passes parity", async () => {
@@ -250,8 +250,7 @@ suite("workspace sharing billing backfill (real Postgres)", () => {
       publicHoldersSet: 6,
       memberSeatsCopied: 1,
       poolSeatsDistributed: 3,
-      termsStarted: 2,
-      domainsWithCreditsAdded: 1,
+      domainsWithAliasCreditsAdded: 1,
       legacyCountersSynced: 2,
       unmatchedPoolSeats: [],
     });
@@ -259,20 +258,16 @@ suite("workspace sharing billing backfill (real Postgres)", () => {
     const acme = await db("domains").where({ domain: "acme.test" }).first();
     expect(acme).toMatchObject({
       member_seats_total: 5,
-      address_pack_credits: 1,
+      alias_credits_total: 5,
       seats_total: 5,
       seats_used: 2,
     });
-    expect(new Date(acme.term_started_at).toISOString()).toBe(NOW.toISOString());
-    expect(new Date(acme.term_expires_at).toISOString()).toBe("2027-12-29T12:00:00.000Z");
 
     const second = await db("domains").where({ domain: "second.test" }).first();
-    expect(second).toMatchObject({ member_seats_total: 0, address_pack_credits: 0, seats_total: 0, seats_used: 1 });
-    expect(second.term_started_at).not.toBeNull();
-    expect(second.term_expires_at).not.toBeNull();
+    expect(second).toMatchObject({ member_seats_total: 0, alias_credits_total: 0, seats_total: 0, seats_used: 1 });
 
     const pending = await db("domains").where({ domain: "pend.test" }).first();
-    expect(pending).toMatchObject({ member_seats_total: 0, address_pack_credits: 0, term_started_at: null, term_expires_at: null });
+    expect(pending).toMatchObject({ member_seats_total: 0, alias_credits_total: 0 });
 
     const teamHolders = await db("address_holders")
       .where({ address_id: ids.addresses["team"], status: "active" })
@@ -299,7 +294,7 @@ suite("workspace sharing billing backfill (real Postgres)", () => {
       publicHolders: 6,
       legacySeatPools: 1,
       memberSeatsTotal: 5,
-      addressPackCredits: 1,
+      aliasCreditsTotal: 5,
     });
 
     const secondRun = await backfillWorkspaceSharingBilling(db, { now: NOW });
@@ -308,8 +303,7 @@ suite("workspace sharing billing backfill (real Postgres)", () => {
       publicHoldersSet: 0,
       memberSeatsCopied: 0,
       poolSeatsDistributed: 0,
-      termsStarted: 0,
-      domainsWithCreditsAdded: 0,
+      domainsWithAliasCreditsAdded: 0,
       legacyCountersSynced: 0,
       unmatchedPoolSeats: [],
     });
@@ -318,13 +312,13 @@ suite("workspace sharing billing backfill (real Postgres)", () => {
 
   it("parity reports differences when backfilled data is wrong", async () => {
     await backfillWorkspaceSharingBilling(db, { now: NOW });
-    await db("domains").where({ domain: "acme.test" }).update({ address_pack_credits: 0 });
+    await db("domains").where({ domain: "acme.test" }).update({ alias_credits_total: 0 });
     await db("address_holders").where({ address_id: ids.addresses["owner"] }).update({ is_public: false });
 
     const result = await checkWorkspaceSharingBillingParity(db, { now: NOW });
     expect(result.ok).toBe(false);
     const checks = result.differences.map((d) => d.check);
-    expect(checks).toContain("address-capacity");
+    expect(checks).toContain("alias-capacity");
     expect(checks).toContain("public-holder-count");
   });
 });

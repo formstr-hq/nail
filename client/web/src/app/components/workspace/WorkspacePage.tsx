@@ -21,8 +21,8 @@ import { Snackbar, type Toast } from './Snackbar'
  * A top-level route (`/mails/workspace`), not a Settings pane — it is a
  * multi-step flow, so it needs the room. It is a master/detail layout: domain
  * management on the left, one domain's workspace on the right, and the workspace
- * itself split into tabs (Setup / Participants / Billing) so DNS records, member
- * management and billing are not stacked on one screen.
+ * itself split into tabs (Setup / Participants) so DNS records, member
+ * management and purchasing the cart are not stacked on one screen.
  *
  * Verification state is fetched from the server rather than inferred (only the
  * server resolves DNS), and DNS records are shown exactly as the API returns
@@ -128,7 +128,7 @@ export function WorkspacePage({ onBack }: { onBack: () => void }) {
         await removeDomain(active, d.domain)
         notify(
           d.status === 'active'
-            ? `${d.domain} removed — its member seats and address packs are removed with it`
+            ? `${d.domain} removed — its user seats and aliases are removed with it`
             : `Pending domain ${d.domain} removed`,
         )
         if (selected === d.domain) setSelected(null)
@@ -155,7 +155,7 @@ export function WorkspacePage({ onBack }: { onBack: () => void }) {
             {(current.member_seats || current.seat_pool) && (
               <span
                 className="hidden text-[11px] text-subtle sm:inline"
-                title="Member seats on this domain. Each seat includes 500 MB and two addresses."
+                title="User seats and aliases free on this domain. User seats and aliases are bought separately."
               >
                 <span className="font-mono text-foreground">
                   {current.member_seats?.available ?? current.seat_pool?.available}
@@ -164,7 +164,15 @@ export function WorkspacePage({ onBack }: { onBack: () => void }) {
                 <span className="font-mono">
                   {current.member_seats?.total ?? current.seat_pool?.total}
                 </span>{' '}
-                member seats free
+                user seats
+                {current.aliases && (
+                  <>
+                    {' · '}
+                    <span className="font-mono text-foreground">{current.aliases.available}</span>
+                    {' / '}
+                    <span className="font-mono">{current.aliases.total}</span> aliases free
+                  </>
+                )}
               </span>
             )}
             <VerifyStatus status={current.status} verifiedAt={current.verified_at ?? null} />

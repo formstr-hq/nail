@@ -18,11 +18,11 @@ export interface ResolvedHolders {
 }
 
 /**
- * Live addresses with a live holder, for a domain whose term is still active.
+ * Live addresses with a live holder on an active domain.
  *
  * Platform names have no `domain_id`; workspace names must point at a domain
- * with a term in the future. Operator-deleted domains set `domain_id` to null
- * and keep their addresses resolvable, as the backend does.
+ * that is active. Operator-deleted domains set `domain_id` to null and keep
+ * their addresses resolvable, as the backend does.
  */
 function liveResolved(db: Db) {
   return db("addresses as a")
@@ -33,10 +33,9 @@ function liveResolved(db: Db) {
     .where("a.status", "active")
     .where(function () {
       this.whereNull("a.domain_id")
-        .orWhereRaw("d.term_expires_at > now()")
+        .orWhere("d.status", "active")
         // The bridge identity is infrastructure, not a paid mailbox. It must
-        // resolve as soon as the domain is verified, or onboarding cannot
-        // complete before the first payment.
+        // resolve as soon as the domain is verified.
         .orWhere("a.local_part", "_smtp");
     })
     .select("a.local_part as localPart", "a.domain", "h.pubkey", "h.is_public");

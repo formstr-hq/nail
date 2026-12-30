@@ -65,11 +65,10 @@ describe('buildSteps', () => {
 
 describe('workspace navigation', () => {
   it('offers the tabs in walk order and knows what follows each', () => {
-    expect(WORKSPACE_TABS.map((t) => t.id)).toEqual(['setup', 'participants', 'billing'])
+    expect(WORKSPACE_TABS.map((t) => t.id)).toEqual(['setup', 'participants'])
     expect(nextTab('setup')).toBe('participants')
-    expect(nextTab('participants')).toBe('billing')
     // The last tab has nowhere further to send you.
-    expect(nextTab('billing')).toBeNull()
+    expect(nextTab('participants')).toBeNull()
   })
 
   it('maps every setup step to the tab that finishes it', () => {
