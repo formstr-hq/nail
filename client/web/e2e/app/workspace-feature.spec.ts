@@ -320,6 +320,8 @@ test('workspace cart pricing walkthrough', async ({ page }) => {
   await page.getByRole('button', { name: /verify domain/i }).click()
   await page.getByRole('button', { name: /check my dns/i }).click()
   await page.getByRole('button', { name: /continue to participants/i }).click()
+  await page.getByRole('button', { name: /manage users and addresses/i }).click()
+  await expect(page.getByRole('dialog', { name: /manage users and addresses/i })).toBeVisible()
 
   // Add a user to the cart: the price breakup updates live on the side.
   await page.getByLabel('Identity pubkey').fill(HEX('e'))
@@ -339,6 +341,7 @@ test('workspace cart pricing walkthrough', async ({ page }) => {
   await expect(page.getByText('lnbc1walkthrough')).toBeVisible()
   await expect(page.getByText(/add a user or an alias/i)).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText(/2 used \/ 2 total/i)).toBeVisible()
+  await expect(page.getByRole('dialog', { name: /manage users and addresses/i })).toBeVisible()
 
   // Subsequent additions can be alias-only: only the new alias is charged.
   await page.getByPlaceholder('alias').fill('sales')
@@ -348,4 +351,9 @@ test('workspace cart pricing walkthrough', async ({ page }) => {
   await expect(page.getByText(/\$0\.49/).first()).toBeVisible()
   await expect(page.getByText(/1 × user seat/i)).toHaveCount(0)
   await expect(page.getByRole('tab', { name: /billing/i })).toHaveCount(0)
+  await page.getByRole('button', { name: /generate invoice/i }).click()
+  await expect(page.getByText(/add a user or an alias/i)).toBeVisible({ timeout: 15_000 })
+  await page.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByText('team@acme.test').first()).toBeVisible()
+  await expect(page.getByText('sales@acme.test').first()).toBeVisible()
 })

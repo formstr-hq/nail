@@ -63,7 +63,7 @@ beforeEach(() => {
   })
 })
 
-async function renderPanel() {
+async function renderPanel(user: ReturnType<typeof userEvent.setup>, open = true) {
   render(
     <MembersPanel
       active={active}
@@ -74,13 +74,62 @@ async function renderPanel() {
     />,
   )
   await waitFor(() => expect(api.fetchMembers).toHaveBeenCalled())
-  await screen.findAllByRole('button', { name: /add to cart/i })
+  await screen.findByRole('button', { name: /manage users and addresses/i })
+  if (open) {
+    await user.click(screen.getByRole('button', { name: /manage users and addresses/i }))
+    await screen.findAllByRole('button', { name: /add to cart/i })
+  }
 }
 
 describe('MembersPanel cart', () => {
+  it('shows existing users and alias mappings on the Participants tab', async () => {
+    const user = userEvent.setup()
+    api.fetchMembers.mockResolvedValue({
+      members: [
+        {
+          id: 1,
+          domain_id: 1,
+          pubkey: OWNER,
+          role: 'owner',
+          status: 'active',
+          addresses: [
+            {
+              id: 1,
+              member_id: 1,
+              nip05_id: 1,
+              status: 'active',
+              address: 'team@acme.com',
+              local_part: 'team',
+              is_public: true,
+              holders: [{ id: 1, pubkey: OWNER, is_public: true }],
+            },
+          ],
+        },
+      ],
+      seats: {
+        total: 1,
+        used: 1,
+        available: 0,
+        domain_used: 1,
+        member_seats: { total: 1, used: 1, available: 0 },
+        aliases: { total: 1, used: 1, available: 0 },
+        first_purchase: false,
+      },
+    })
+    await renderPanel(user, false)
+    expect(screen.getByRole('heading', { name: 'Users' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Aliases' })).toBeInTheDocument()
+    expect(screen.getAllByText('team@acme.com').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /manage users and addresses/i }))
+    expect(screen.getByRole('dialog', { name: /manage users and addresses/i })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('updates the price breakup as users and aliases are added to the cart', async () => {
     const user = userEvent.setup()
-    await renderPanel()
+    await renderPanel(user)
 
     // Add a user to the cart: the owner seat + this user both need seats.
     await user.type(screen.getByLabelText('Identity pubkey'), nip19.npubEncode(BOB))
@@ -99,7 +148,7 @@ describe('MembersPanel cart', () => {
 
   it('shows the first-cart minimum until an alias is added', async () => {
     const user = userEvent.setup()
-    await renderPanel()
+    await renderPanel(user)
 
     await user.type(screen.getByLabelText('Identity pubkey'), BOB)
     await user.click(screen.getAllByRole('button', { name: /add to cart/i })[0])
@@ -132,7 +181,7 @@ describe('MembersPanel cart', () => {
         first_purchase: false,
       },
     })
-    await renderPanel()
+    await renderPanel(user)
 
     await user.type(screen.getByPlaceholderText('alias'), 'sales')
     await user.click(screen.getByRole('checkbox', { name: /aaaaaaaa/i }))

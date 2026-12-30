@@ -32,9 +32,12 @@ pro-rata model.
 
 ## Cart flow (client + backend)
 
-1. After the domain is verified, an owner or admin starts adding users and
-   assigning aliases to them in the Participants tab.
-2. Those additions stay **staged in the cart** until paid. As they are added,
+1. Participants shows the read-only mapping of existing users, aliases and who
+   holds each alias. After the domain is verified, **Manage users and
+   addresses** opens a modal containing the add/remove controls, cart and
+   payment flow.
+2. In the modal, an owner or admin adds users and assigns aliases to them.
+   Those additions stay **staged in the cart** until paid. As they are added,
    the side panel updates the breakup:
    - new user seats = new users in the cart (+ the owner's seat on the first
      cart);

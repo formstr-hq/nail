@@ -284,6 +284,15 @@ test('workspace setup: add → DNS → verify → cart → pay', async ({ page }
     'true',
   )
 
+  // Participants shows the read-only mapping; management opens in a modal.
+  await page.getByRole('button', { name: /manage users and addresses/i }).click()
+  const dialog = page.getByRole('dialog', { name: /manage users and addresses/i })
+  await expect(dialog).toBeVisible()
+  // The form controls must not overflow the modal horizontally.
+  await expect
+    .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    .toBe(true)
+
   // Add an alias to the owner: the cart shows the price breakup on the side.
   await page.getByPlaceholder('alias').fill('contact')
   await page.getByRole('checkbox', { name: /cccccccc/i }).check()
@@ -298,6 +307,7 @@ test('workspace setup: add → DNS → verify → cart → pay', async ({ page }
   // The mocked payment settles right away; the cart clears after payment.
   await expect(page.getByRole('button', { name: /generate invoice/i })).toHaveCount(0)
   await expect(page.getByRole('tab', { name: /billing/i })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Close' }).click()
 
   await page.getByRole('button', { name: 'Delete typo.example' }).click()
   await expect(page.getByRole('status')).toContainText(/typo\.example removed/i)
@@ -323,6 +333,12 @@ test('workspace cart works on a mobile viewport', async ({ page }) => {
   await page.getByRole('button', { name: /verify domain/i }).click()
   await page.getByRole('button', { name: /check my dns/i }).click()
   await page.getByRole('button', { name: /continue to participants/i }).click()
+  await page.getByRole('button', { name: /manage users and addresses/i }).click()
+  const dialog = page.getByRole('dialog', { name: /manage users and addresses/i })
+  await expect(dialog).toBeVisible()
+  await expect
+    .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    .toBe(true)
 
   await page.getByPlaceholder('alias').fill('contact')
   await page.getByRole('checkbox', { name: /cccccccc/i }).check()
