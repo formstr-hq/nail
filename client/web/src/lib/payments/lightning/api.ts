@@ -5,8 +5,9 @@ import { config } from '@/lib/config'
 import type { MailTier } from '@/lib/api'
 import type { Nip98Signer } from '@/lib/nip98'
 import { apiUrl } from '@/app/lib/api/config'
-import type { PayOrder } from '../types'
+import type { PayOrder, WorkspaceCart } from '../types'
 import { request } from '../http'
+import { fetchWorkspacePricing } from '../seatLimits'
 
 export interface LightningInvoice {
   invoice: string
@@ -16,7 +17,7 @@ export interface LightningInvoice {
 
 export interface SeatInvoice extends LightningInvoice {
   seats: number
-  pricePerSeatSats: number
+  aliases: number
 }
 
 /** Ask the backend for a Lightning invoice that, once paid, provisions the mailbox. */
@@ -27,13 +28,18 @@ export function generateMailInvoice(
   return request<LightningInvoice>('/api/generate-invoice/mail', { body, signer })
 }
 
-/** Start a seat purchase; the caller watches the payment socket on `paymentHash`. */
+/** Start a workspace cart purchase; the caller watches the payment socket on `paymentHash`. */
 export function createSeatInvoice(
   signer: Nip98Signer,
   domain: string,
   seats: number,
+  aliases = 0,
+  cart?: WorkspaceCart,
 ): Promise<SeatInvoice> {
-  return request<SeatInvoice>('/api/workspace/generate-invoice', { body: { domain, seats }, signer })
+  return request<SeatInvoice>('/api/workspace/generate-invoice', {
+    body: { domain, seats, aliases, ...(cart ? { cart } : {}) },
+    signer,
+  })
 }
 
 /** WebSocket that fires { status: "paid" } once the invoice settles. */
@@ -54,9 +60,28 @@ export async function orderSats(
   tier?: MailTier | null,
 ): Promise<{ amount: number; unit: string } | null> {
   if (order.product === 'mail') return tier ? tierSats(tier) : null
-  if (!('seats' in order)) return null
-  const { pricePerSeatSats } = await fetchSeatPricing()
-  return { amount: pricePerSeatSats * order.seats, unit: 'sats' }
+  if ('priceSats' in order && typeof order.priceSats === 'number') {
+    return { amount: order.priceSats, unit: 'sats' }
+  }
+  if ('seats' in order) {
+    const seats = order.seats ?? 0
+    const aliases = order.aliases ?? 0
+    const pricing = await fetchWorkspacePricing()
+    if (!pricing) return null
+    return {
+      amount: seatTotalSats(pricing, seats, aliases),
+      unit: 'sats',
+    }
+  }
+  return null
+}
+
+function seatTotalSats(
+  pricing: { seat: { priceSats: number }; alias: { priceSats: number } },
+  seats: number,
+  aliases: number,
+): number {
+  return seats * pricing.seat.priceSats + aliases * pricing.alias.priceSats
 }
 
 /** The flat per-seat price and the allowed purchase range (public). */

@@ -75,7 +75,7 @@ const config: Config = {
 function snapshot(): LegacySnapshot {
   return {
     domains: [
-      { id: 5, domain: "acme.test", owner_pubkey: owner.pk, status: "active", dns_token: "mailstr-verify-old", verified_at: null, created_at: null, seats_total: 3, seats_used: 2 },
+      { id: 5, domain: "acme.test", owner_pubkey: owner.pk, status: "active", dns_token: "mailstr-verify-old", verified_at: null, created_at: null, seats_total: 4, seats_used: 3 },
       { id: 6, domain: "pend.test", owner_pubkey: owner.pk, status: "pending", dns_token: "mailstr-verify-p", verified_at: null, created_at: null, seats_total: 0, seats_used: 0 },
     ],
     nip05: [
@@ -93,7 +93,7 @@ function snapshot(): LegacySnapshot {
       { id: 90, member_id: 70, nip05_id: 50, link_status: "active", member_status: "active", created_at: "2026-01-01T00:00:00Z" },
       { id: 91, member_id: 72, nip05_id: 51, link_status: "active", member_status: "active", created_at: "2026-01-03T00:00:00Z" },
     ],
-    seatPools: [{ owner_pubkey: owner.pk, seats_total: 3, seats_used: 2 }],
+    seatPools: [{ owner_pubkey: owner.pk, seats_total: 4, seats_used: 3 }],
     admins: [operator.pk],
   };
 }
@@ -139,6 +139,8 @@ suite("account API (real Postgres)", () => {
     await db.migrate.rollback({ migrationSource }, true);
     await db.migrate.latest({ migrationSource });
     await applyImport(db, planImport(snapshot()));
+    // Give the fixture spare alias credits so assignment tests can create aliases.
+    await db("domains").where({ domain: "acme.test" }).update({ alias_credits_total: 10 });
     storageCalls = [];
     storageGrants = {};
     storageFails = false;
@@ -179,22 +181,68 @@ suite("account API (real Postgres)", () => {
       expect(await call(stranger, "GET", "/api/nip-05/get-nip05")).toEqual({ status: 404, body: { error: "NIP-05 not found" } });
     });
 
-    it("domains/mine: raw rows with backend ids, each with the shared pool and its own usage", async () => {
+    it("domains/mine: raw rows with backend ids, each with its own seats and aliases", async () => {
       const { status, body } = await call(owner, "GET", "/api/domains/mine");
       expect(status).toBe(200);
       expect(body.domains.map((d: any) => [d.id, d.domain, d.status, d.dns_token, d.seats_total, d.seats_used, d.seat_pool])).toEqual([
-        [5, "acme.test", "active", "mailstr-verify-old", 3, 2, { total: 3, used: 2, available: 1, domain_used: 2 }],
-        [6, "pend.test", "pending", "mailstr-verify-p", 0, 0, { total: 3, used: 2, available: 1, domain_used: 0 }],
+        [5, "acme.test", "active", "mailstr-verify-old", 4, 3, { total: 4, used: 3, available: 1, domain_used: 2 }],
+        [6, "pend.test", "pending", "mailstr-verify-p", 0, 0, { total: 0, used: 0, available: 0, domain_used: 0 }],
       ]);
       expect(Object.keys(body.domains[0]).sort()).toEqual(
-        ["created_at", "dns_token", "domain", "id", "owner_pubkey", "seat_pool", "seats_total", "seats_used", "status", "updated_at", "verified_at"].sort(),
+        [
+          "alias_credits_total",
+          "aliases",
+          "created_at",
+          "dns_token",
+          "domain",
+          "id",
+          "first_purchase",
+          "member_seats",
+          "member_seats_total",
+          "owner_pubkey",
+          "seat_pool",
+          "seats_total",
+          "seats_used",
+          "status",
+          "updated_at",
+          "verified_at",
+        ].sort(),
       );
-      expect(body.seats).toEqual({ total: 3, used: 2, available: 1, domains: [{ domain: "acme.test", used: 2 }, { domain: "pend.test", used: 0 }] });
+      expect(body.domains[0].member_seats).toEqual({ total: 4, used: 3, available: 1 });
+      expect(body.domains[0].aliases).toEqual({ total: 10, used: 2, available: 8 });
+      expect(body.domains[0].first_purchase).toBe(true);
+      expect(body.seats).toMatchObject({ total: 4, used: 3, available: 1 });
+      expect(body.seats.domains.map((d: any) => [d.domain, d.used, d.total])).toEqual([
+        ["acme.test", 3, 4],
+        ["pend.test", 0, 0],
+      ]);
     });
 
-    it("workspace/seats: the caller's pool, zeros for someone without one", async () => {
-      expect((await call(owner, "GET", "/api/workspace/seats")).body).toMatchObject({ total: 3, used: 2, available: 1 });
-      expect((await call(stranger, "GET", "/api/workspace/seats")).body).toEqual({ total: 0, used: 0, available: 0, domains: [] });
+    it("workspace/seats: the caller's user seats and per-domain aliases", async () => {
+      const body = (await call(owner, "GET", "/api/workspace/seats")).body;
+      expect(body).toMatchObject({ total: 4, used: 3, available: 1 });
+      expect(body.domains.map((d: any) => [d.domain, d.used, d.total, d.aliases.used, d.aliases.total])).toEqual([
+        ["acme.test", 3, 4, 2, 10],
+        ["pend.test", 0, 0, 0, 0],
+      ]);
+      expect(await call(stranger, "GET", "/api/workspace/seats")).toEqual({
+        status: 200,
+        body: { total: 0, used: 0, available: 0, domains: [] },
+      });
+    });
+
+    it("lists domains an admin manages, with entitlements, without owning them", async () => {
+      const res = await call(admin, "GET", "/api/domains/mine");
+      expect(res.status).toBe(200);
+      expect(res.body.domains.map((d: any) => d.domain)).toEqual(["acme.test"]);
+      expect(res.body.domains[0]).toMatchObject({
+        domain: "acme.test",
+        owner_pubkey: owner.pk,
+        member_seats: { total: 4, used: 3, available: 1 },
+        aliases: { total: 10, used: 2, available: 8 },
+        first_purchase: true,
+      });
+      expect((await call(admin, "GET", "/api/domains/acme.test/members")).status).toBe(200);
     });
 
     it("dns: owner only; records built like the backend's, DKIM placeholder without Redis", async () => {
@@ -216,15 +264,29 @@ suite("account API (real Postgres)", () => {
       const { status, body } = await call(admin, "GET", "/api/domains/acme.test/members");
       expect(status).toBe(200);
       expect(body.domain).toBe("acme.test");
-      expect(body.seats).toEqual({ total: 3, used: 2, available: 1, domain_used: 2 });
+      expect(body.seats).toMatchObject({
+        total: 4,
+        used: 3,
+        available: 1,
+        domain_used: 2,
+        member_seats: { total: 4, used: 3, available: 1 },
+        aliases: { total: 10, used: 2, available: 8 },
+      });
       expect(body.members.map((m: any) => [m.id, m.domain_id, m.role, m.nip05_id, m.address])).toEqual([
         [70, 5, "owner", 50, "owner@acme.test"],
         [71, 5, "admin", null, null],
         [72, 5, "member", 51, "m1@acme.test"],
       ]);
-      expect(body.members[2].addresses).toEqual([
-        { id: 91, member_id: 72, nip05_id: 51, status: "active", local_part: "m1", address: "m1@acme.test" },
-      ]);
+      expect(body.members[2].addresses[0]).toMatchObject({
+        id: 91,
+        member_id: 72,
+        nip05_id: 51,
+        status: "active",
+        local_part: "m1",
+        address: "m1@acme.test",
+        is_public: true,
+      });
+      expect(body.members[2].addresses[0].holders).toEqual([{ id: 91, pubkey: member.pk, is_public: true }]);
       for (const who of [member, stranger]) {
         expect(await call(who, "GET", "/api/domains/acme.test/members")).toEqual({
           status: 403,
@@ -248,29 +310,51 @@ suite("account API (real Postgres)", () => {
   });
 
   describe("assigning addresses", () => {
-    it("creates the address with a native id, takes a seat, and moves a storage grant to the member", async () => {
+    it("creates the address with a native id, takes a member seat and a credit, and moves a domain grant", async () => {
       const res = await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "New" });
-      expect(res).toEqual({
-        status: 201,
-        body: { address: "new@acme.test", pubkey: newcomer.pk, role: "member", seats: { total: 3, used: 3, available: 0, domain_used: 3 } },
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({
+        address: "new@acme.test",
+        pubkey: newcomer.pk,
+        role: "member",
+        seats: {
+          total: 4,
+          used: 4,
+          available: 0,
+          domain_used: 3,
+          member_seats: { total: 4, used: 4, available: 0 },
+          aliases: { total: 10, used: 3, available: 7 },
+        },
       });
-      expect((await call(null, "GET", "/api/nip-05/resolve?address=new@acme.test")).body).toEqual({ pubkey: newcomer.pk, address: "new@acme.test" });
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=new@acme.test")).body).toEqual({
+        pubkey: newcomer.pk,
+        pubkeys: [newcomer.pk],
+        address: "new@acme.test",
+      });
 
       const listed = (await call(owner, "GET", "/api/domains/acme.test/members")).body.members.find((m: any) => m.pubkey === newcomer.pk);
       expect(listed.id).toBeGreaterThanOrEqual(NATIVE_ID_START);
       expect(listed.nip05_id).toBeGreaterThanOrEqual(NATIVE_ID_START);
       expect(listed.invited_by).toBe(owner.pk);
       expect(storageCalls).toEqual([
-        { fromNpub: expect.stringMatching(/^npub1/), toNpub: expect.stringMatching(/^npub1/), sourceRefPrefix: `workspace:owner:${owner.pk}:`, count: 1 },
+        {
+          fromNpub: expect.stringMatching(/^npub1/),
+          toNpub: expect.stringMatching(/^npub1/),
+          sourceRefPrefix: "workspace:acme.test-member-grant:",
+          count: 1,
+        },
       ]);
     });
 
-    it("refuses when the pool is full, and changes nothing", async () => {
+    it("refuses when member seats are full, and changes nothing", async () => {
       await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "a" });
-      const res = await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "b" });
-      expect(res).toEqual({ status: 402, body: { error: "No seats available", code: "seats_exhausted" } });
+      const res = await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: stranger.pk, name: "b" });
+      expect(res).toEqual({
+        status: 402,
+        body: { error: "No member seats available", code: "member_seats_exhausted" },
+      });
       expect((await call(null, "GET", "/api/domains/check?address=b@acme.test")).body).toEqual({ available: true });
-      expect((await call(owner, "GET", "/api/workspace/seats")).body).toMatchObject({ used: 3, available: 0 });
+      expect((await call(owner, "GET", "/api/workspace/seats")).body).toMatchObject({ used: 4, available: 0 });
     });
 
     it("answers the backend's validation errors", async () => {
@@ -309,14 +393,24 @@ suite("account API (real Postgres)", () => {
   });
 
   describe("revoking", () => {
-    it("revokes one address by its backend id, frees the seat, returns the grant", async () => {
-      storageGrants[member.pk] = [
-        { source: "workspace", sourceRef: `workspace:owner:${owner.pk}:order:1:seat:1`, startsAt: "2000-01-01", expiresAt: "2999-01-01" },
-      ];
+    it("revokes one address by its backend id, frees its credit, and leaves the member seat", async () => {
       const res = await call(owner, "DELETE", "/api/domains/acme.test/addresses/51");
-      expect(res).toEqual({ status: 200, body: { nip05_id: 51, seats: { total: 3, used: 1, available: 2, domain_used: 1 } } });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        nip05_id: 51,
+        seats: {
+          total: 4,
+          used: 3,
+          available: 1,
+          domain_used: 1,
+          member_seats: { total: 4, used: 3, available: 1 },
+          aliases: { total: 10, used: 1, available: 9 },
+        },
+      });
       expect((await call(null, "GET", "/api/nip-05/resolve?address=m1@acme.test")).status).toBe(404);
-      expect(storageCalls).toEqual([expect.objectContaining({ count: 1, sourceRefPrefix: `workspace:owner:${owner.pk}:` })]);
+      // Storage follows member seats, not addresses: revoking an address does
+      // not move a grant.
+      expect(storageCalls).toEqual([]);
     });
 
     it("revokes an address created natively by its native id", async () => {
@@ -329,7 +423,8 @@ suite("account API (real Postgres)", () => {
     it("answers the backend's errors when revoking an address", async () => {
       expect(await call(owner, "DELETE", "/api/domains/acme.test/addresses/abc")).toEqual({ status: 400, body: { error: "A valid address id is required" } });
       expect(await call(owner, "DELETE", "/api/domains/acme.test/addresses/999")).toEqual({ status: 404, body: { error: "Address not found" } });
-      expect(await call(owner, "DELETE", "/api/domains/acme.test/addresses/50")).toEqual({ status: 400, body: { error: "Cannot revoke the owner's address" } });
+      // The owner's address is not special: an owner or admin may revoke it.
+      expect((await call(owner, "DELETE", "/api/domains/acme.test/addresses/50")).status).toBe(200);
     });
 
     it("revokes a member and all their addresses", async () => {
@@ -340,7 +435,7 @@ suite("account API (real Postgres)", () => {
       const members = (await call(owner, "GET", "/api/domains/acme.test/members")).body.members;
       expect(members.find((m: any) => m.pubkey === member.pk)).toBeUndefined();
       expect((await call(null, "GET", "/api/nip-05/resolve?address=m1@acme.test")).status).toBe(404);
-      expect(await call(owner, "DELETE", `/api/domains/acme.test/members/${owner.pk}`)).toEqual({ status: 400, body: { error: "Cannot revoke the domain owner" } });
+      expect(await call(owner, "DELETE", `/api/domains/acme.test/members/${owner.pk}`)).toEqual({ status: 400, body: { error: "Cannot revoke the last owner" } });
       expect(await call(owner, "DELETE", `/api/domains/acme.test/members/${stranger.pk}`)).toEqual({ status: 404, body: { error: "Member not found" } });
     });
 
@@ -348,6 +443,145 @@ suite("account API (real Postgres)", () => {
       await call(owner, "DELETE", "/api/domains/acme.test/addresses/51");
       expect((await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "m1" })).status).toBe(201);
       expect((await call(null, "GET", "/api/nip-05/resolve?address=m1@acme.test")).body.pubkey).toBe(newcomer.pk);
+    });
+  });
+
+  describe("shared addresses", () => {
+    const listed = async () => (await call(owner, "GET", "/api/domains/acme.test/members")).body;
+
+    it("attaches a second npub to one address without a second credit or grant", async () => {
+      await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "team" });
+      const first = (await listed()).members.find((m: any) => m.pubkey === newcomer.pk).addresses[0];
+      expect(first.is_public).toBe(true);
+
+      const added = await call(owner, "POST", `/api/domains/acme.test/addresses/${first.nip05_id}/holders`, {
+        pubkey: admin.pk,
+      });
+      expect(added.status).toBe(201);
+      expect(added.body.holders.map((h: any) => h.pubkey)).toEqual([newcomer.pk, admin.pk]);
+
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=team@acme.test")).body.pubkeys).toEqual([
+        newcomer.pk,
+        admin.pk,
+      ]);
+      const body = await listed();
+      expect(body.seats.aliases.used).toBe(3);
+      expect(body.members.find((m: any) => m.pubkey === admin.pk).addresses[0].holders.map((h: any) => h.pubkey)).toEqual([
+        newcomer.pk,
+        admin.pk,
+      ]);
+      // The address was already paid for; only the newcomer's member seat
+      // moved a grant.
+      expect(storageCalls).toEqual([
+        {
+          fromNpub: expect.stringMatching(/^npub1/),
+          toNpub: expect.stringMatching(/^npub1/),
+          sourceRefPrefix: "workspace:acme.test-member-grant:",
+          count: 1,
+        },
+      ]);
+    });
+
+    it("keeps the address while another holder remains, then frees its credit", async () => {
+      await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "team" });
+      const first = (await listed()).members.find((m: any) => m.pubkey === newcomer.pk).addresses[0];
+      await call(owner, "POST", `/api/domains/acme.test/addresses/${first.nip05_id}/holders`, { pubkey: admin.pk });
+
+      const removed = await call(owner, "DELETE", `/api/domains/acme.test/addresses/${first.nip05_id}/holders/${admin.pk}`);
+      expect(removed.body.revoked).toBe(false);
+      expect(removed.body.holders).toEqual([{ pubkey: newcomer.pk, is_public: true }]);
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=team@acme.test")).status).toBe(200);
+
+      const last = await call(owner, "DELETE", `/api/domains/acme.test/addresses/${first.nip05_id}/holders/${newcomer.pk}`);
+      expect(last.body.revoked).toBe(true);
+      expect(last.body.holders).toEqual([]);
+      expect(last.body.seats.aliases.used).toBe(2);
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=team@acme.test")).status).toBe(404);
+    });
+    it("promotes a remaining holder to public when the public member is removed", async () => {
+      await call(owner, "POST", "/api/domains/acme.test/members", { pubkey: newcomer.pk, name: "team" });
+      const first = (await listed()).members.find((m: any) => m.pubkey === newcomer.pk).addresses[0];
+      await call(owner, "POST", `/api/domains/acme.test/addresses/${first.nip05_id}/holders`, { pubkey: admin.pk });
+
+      expect((await call(owner, "DELETE", `/api/domains/acme.test/members/${newcomer.pk}`)).status).toBe(200);
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=team@acme.test")).body).toEqual({
+        pubkey: admin.pk,
+        pubkeys: [admin.pk],
+        address: "team@acme.test",
+      });
+      const body = await listed();
+      expect(body.members.find((m: any) => m.pubkey === newcomer.pk)).toBeUndefined();
+      expect(body.members.find((m: any) => m.pubkey === admin.pk).addresses[0].holders).toEqual([
+        { id: expect.any(Number), pubkey: admin.pk, is_public: true },
+      ]);
+    });
+  });
+
+  describe("domain-scoped credits", () => {
+    it("labels a grant with its domain and does not share credits with another domain", async () => {
+      await call(owner, "POST", "/api/domains", { domain: "beta.test" });
+      await db("domains").where({ domain: "beta.test" }).update({
+        status: "active",
+        member_seats_total: 2,
+        alias_credits_total: 2,
+      });
+      const res = await call(owner, "POST", "/api/domains/beta.test/members", {
+        pubkey: newcomer.pk,
+        name: "beta1",
+      });
+      expect(res.status).toBe(201);
+      expect(storageCalls).toEqual([
+        {
+          fromNpub: expect.stringMatching(/^npub1/),
+          toNpub: expect.stringMatching(/^npub1/),
+          sourceRefPrefix: "workspace:beta.test-member-grant:",
+          count: 1,
+        },
+      ]);
+
+      const seats = (await call(owner, "GET", "/api/workspace/seats")).body;
+      const acme = seats.domains.find((d: any) => d.domain === "acme.test");
+      const beta = seats.domains.find((d: any) => d.domain === "beta.test");
+      expect(acme.aliases.used).toBe(2);
+      expect(beta.aliases.used).toBe(1);
+      expect(beta.member_seats).toEqual({ total: 2, used: 2, available: 0 });
+    });
+  });
+
+  describe("co-owners", () => {
+    it("lets a second owner manage addresses and refuses to remove the last owner", async () => {
+      const added = await call(owner, "POST", "/api/domains/acme.test/members", {
+        pubkey: newcomer.pk,
+        name: "co",
+        role: "owner",
+      });
+      expect(added.status).toBe(201);
+      expect((await call(newcomer, "GET", "/api/domains/acme.test/members")).status).toBe(200);
+
+      const created = await call(newcomer, "POST", "/api/domains/acme.test/addresses", {
+        name: "ops",
+        pubkeys: [admin.pk],
+      });
+      expect(created.status).toBe(201);
+      expect(created.body.holders).toEqual([{ pubkey: admin.pk, is_public: true }]);
+
+      expect((await call(newcomer, "DELETE", `/api/domains/acme.test/members/${owner.pk}`)).status).toBe(200);
+      expect(await db("domains").where({ domain: "acme.test" }).first("owner_pubkey")).toEqual({
+        owner_pubkey: newcomer.pk,
+      });
+      expect(await call(newcomer, "DELETE", `/api/domains/acme.test/members/${newcomer.pk}`)).toEqual({
+        status: 400,
+        body: { error: "Cannot revoke the last owner" },
+      });
+    });
+  });
+
+  describe("domain status", () => {
+    it("stops resolving when the domain is suspended and resolves again when active", async () => {
+      await db("domains").where({ domain: "acme.test" }).update({ status: "suspended" });
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=m1@acme.test")).status).toBe(404);
+      await db("domains").where({ domain: "acme.test" }).update({ status: "active" });
+      expect((await call(null, "GET", "/api/nip-05/resolve?address=m1@acme.test")).status).toBe(200);
     });
   });
 
@@ -388,7 +622,7 @@ suite("account API (real Postgres)", () => {
         body: { error: "This domain still has addresses assigned. Revoke them before deleting it." },
       });
       expect(await call(owner, "DELETE", "/api/domains/pend.test")).toEqual({ status: 200, body: { deleted: "pend.test" } });
-      expect((await call(owner, "GET", "/api/workspace/seats")).body).toMatchObject({ total: 3 });
+      expect((await call(owner, "GET", "/api/workspace/seats")).body).toMatchObject({ total: 4 });
     });
   });
 

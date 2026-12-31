@@ -10,6 +10,7 @@ import { bytesToMessageString, messageStringToBytes } from "./protocol/bytes.js"
 import { config } from "./config.js";
 import { buildRemoteMessage } from "./remote-mail.js";
 import { deliveredToTag } from "./protocol/mail.js";
+import { splitAddress } from "./protocol/address.js";
 
 const bridgeSigner = keySigner(config.bridgePrivkey);
 
@@ -44,7 +45,10 @@ export class LmtpError extends Error {
   }
 }
 
-export function createLmtpServer(userResolver: UserResolver): SMTPServer {
+export function createLmtpServer(
+  userResolver: UserResolver,
+  isManagedDomain?: (domain: string) => Promise<boolean>,
+): SMTPServer {
   return new SMTPServer({
     lmtp: true,
     secure: false,
@@ -96,6 +100,7 @@ export function createLmtpServer(userResolver: UserResolver): SMTPServer {
           Buffer.concat(chunks),
           session.envelope.rcptTo[0]?.address,
           userResolver,
+          isManagedDomain,
         )
           .then(() => callback())
           .catch((err) => {
@@ -121,10 +126,17 @@ export async function handleMessage(
   raw: Buffer,
   recipient: string | undefined,
   userResolver: UserResolver,
+  isManagedDomain?: (domain: string) => Promise<boolean>,
 ): Promise<void> {
   if (!recipient) throw new LmtpError("5.1.1 No recipient", 550);
 
-  const lookup = await lookupNip05(recipient, config.nip05BaseUrl);
+  const parts = splitAddress(recipient);
+  const managed = parts && isManagedDomain
+    ? await isManagedDomain(parts.domain).catch(() => false)
+    : false;
+  const lookup = await lookupNip05(recipient, config.nip05BaseUrl, {
+    preferResolver: managed,
+  });
 
   // Permanent vs transient must stay distinct: 550 bounces to the real
   // sender, 451 makes Postfix retry. Treating an outage as 550 loses mail.
@@ -135,8 +147,6 @@ export async function handleMessage(
   if (lookup.status === "not-found") {
     throw new LmtpError("5.1.1 Recipient not registered", 550);
   }
-
-  const relays = await userResolver.getDmRelays(lookup.pubkey);
 
   // `raw` is a Buffer (a Uint8Array) — convert to the byte-string
   // representation, NOT text-decode it. Mail declares its own charset in
@@ -157,6 +167,61 @@ export async function handleMessage(
       `${JSON.stringify(extraTags[0])}`,
   );
 
+  // A shared address has several holders. Each holder gets its own wrap,
+  // encrypted to its own key and sent to its own DM relays. One failed
+  // holder must not cost the others their copy.
+  const holders = lookup.pubkeys.length > 0 ? [...new Set(lookup.pubkeys)] : [lookup.pubkey];
+  let delivered = 0;
+  let failed = 0;
+  let tooLarge = 0;
+
+  for (const pubkey of holders) {
+    const relays = await userResolver.getDmRelays(pubkey);
+    const outcome = await deliverToHolder({
+      recipient,
+      pubkey,
+      relays,
+      stamped,
+      messageRaw,
+      extraTags,
+    });
+    if (outcome === "delivered") delivered += 1;
+    else if (outcome === "too-large") tooLarge += 1;
+    else failed += 1;
+  }
+
+  if (delivered === 0) {
+    // Permanent only when every holder failed on size. A transient failure on
+    // any holder means a retry could still reach someone.
+    if (tooLarge > 0 && tooLarge === holders.length) {
+      throw new LmtpError("5.3.4 Message too large to deliver over Nostr", 552);
+    }
+    throw new LmtpError("4.3.0 No relay accepted the message", 451);
+  }
+
+  if (failed > 0 || tooLarge > 0) {
+    console.warn(
+      `nostr-bridge: delivered mail for ${recipient} to ${delivered}/${holders.length} holder(s); ` +
+        `${failed} failed, ${tooLarge} too large`,
+    );
+  }
+}
+
+/**
+ * Deliver one message copy to one holder. Returns `delivered` only when a
+ * relay accepted it, `too-large` for a permanent size failure, and `failed`
+ * for a transient failure.
+ */
+async function deliverToHolder(params: {
+  recipient: string;
+  pubkey: string;
+  relays: string[];
+  stamped: Buffer;
+  messageRaw: string;
+  extraTags: string[][];
+}): Promise<"delivered" | "failed" | "too-large"> {
+  const { recipient, pubkey, relays, stamped, messageRaw, extraTags } = params;
+
   // Very large messages are stored as one encrypted Blossom blob and delivered
   // as a small pointer. This avoids hundreds of chunk events for one email.
   // Fall back to the familiar attachment/chunk path if the upload or pointer
@@ -167,7 +232,7 @@ export async function handleMessage(
   ) {
     const remote = await buildRemoteMessage({
       raw: stamped,
-      recipientPubkey: lookup.pubkey,
+      recipientPubkey: pubkey,
       relays,
       signer: bridgeSigner,
       extraTags,
@@ -178,18 +243,18 @@ export async function handleMessage(
       );
       if (accepted.some(Boolean)) {
         console.log(
-          `nostr-bridge: delivered remote message for ${recipient} ` +
-            `(${remote.meta.size} bytes) to ${relays.length} relay(s)`,
+          `nostr-bridge: delivered remote message for ${recipient} to ` +
+            `${pubkey.slice(0, 8)} (${remote.meta.size} bytes) on ${relays.length} relay(s)`,
         );
-        return;
+        return "delivered";
       }
       console.warn(
-        `nostr-bridge: remote pointer for ${recipient} reached no relay; ` +
+        `nostr-bridge: remote pointer for ${recipient} to ${pubkey.slice(0, 8)} reached no relay; ` +
           "falling back to the inline/chunk path",
       );
     } else {
       console.warn(
-        `nostr-bridge: remote Blossom upload failed for ${recipient}; ` +
+        `nostr-bridge: remote Blossom upload failed for ${recipient} to ${pubkey.slice(0, 8)}; ` +
           "falling back to the inline/chunk path",
       );
     }
@@ -202,7 +267,7 @@ export async function handleMessage(
   // part. If that fails, inline delivery (small mail) or the existing
   // strip-and-notice fallback (large mail) runs instead.
   const offload = await offloadAttachments(stamped, {
-    recipientPubkey: lookup.pubkey,
+    recipientPubkey: pubkey,
     relays,
     recipient,
   });
@@ -210,30 +275,25 @@ export async function handleMessage(
 
   const outcome = await publishWithAttachmentFallback(
     recipient,
-    lookup.pubkey,
+    pubkey,
     outgoing,
     relays,
     Boolean(offload),
     extraTags,
   );
-  if (outcome === "too-large") {
-    // Permanent: the message cannot fit a wrap the relays accept, and no
-    // amount of Postfix retrying changes its size. 552 bounces it now.
-    throw new LmtpError("5.3.4 Message too large to deliver over Nostr", 552);
-  }
-  if (outcome === "failed") {
-    // Transient: nothing was accepted, but a retry could succeed.
-    throw new LmtpError("4.3.0 No relay accepted the message", 451);
-  }
+  if (outcome === "too-large") return "too-large";
+  if (outcome === "failed") return "failed";
 
   // Chunked deliveries log their own line with the part count; everything
   // else logs here.
   if (outcome !== "chunked") {
     console.log(
-      `nostr-bridge: delivered mail for ${recipient} to ${relays.length} relay(s)` +
+      `nostr-bridge: delivered mail for ${recipient} to ${pubkey.slice(0, 8)} on ` +
+        `${relays.length} relay(s)` +
         (outcome === "stripped" ? " (without attachments)" : ""),
     );
   }
+  return "delivered";
 }
 
 /**

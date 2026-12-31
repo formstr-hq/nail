@@ -77,6 +77,29 @@ describe("authorizeSender", () => {
     expect(result).toEqual({ ok: true, address: "alice@acme.com" });
   });
 
+  it("accepts any holder of a shared managed address", async () => {
+    process.env.NIP05_RESOLVER_URL = "http://resolver.test";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        String(input).includes("/api/nip-05/resolve")
+          ? new Response(JSON.stringify({ pubkey: ALICE, pubkeys: [ALICE, MALLORY] }))
+          : new Response("", { status: 404 }),
+      ),
+    );
+    try {
+      const result = await authorizeSender({
+        from: "team@acme.com",
+        sealPubkey: MALLORY,
+        localDomains: LOCAL,
+        isManagedDomain: async () => true,
+      });
+      expect(result).toEqual({ ok: true, address: "team@acme.com" });
+    } finally {
+      delete process.env.NIP05_RESOLVER_URL;
+    }
+  });
+
   it("rejects an unknown domain even when the directory is consulted", async () => {
     mockNames({ alice: ALICE });
     const result = await authorizeSender({

@@ -42,7 +42,7 @@ describe('decodePubkey', () => {
 
 describe('buildSteps', () => {
   it('marks DNS publish as the current step before verification', () => {
-    const steps = buildSteps({ active: false, seatsUsed: 0 })
+    const steps = buildSteps({ active: false, addressesUsed: 0 })
     expect(steps.find((s) => s.id === 'dns')?.state).toBe('current')
     expect(steps.find((s) => s.id === 'verify')?.state).toBe('todo')
     expect(steps.find((s) => s.id === 'addresses')?.state).toBe('todo')
@@ -50,7 +50,7 @@ describe('buildSteps', () => {
   })
 
   it('moves the current step to addresses once verified but empty', () => {
-    const steps = buildSteps({ active: true, seatsUsed: 0 })
+    const steps = buildSteps({ active: true, addressesUsed: 0 })
     expect(steps.find((s) => s.id === 'dns')?.state).toBe('done')
     expect(steps.find((s) => s.id === 'verify')?.state).toBe('done')
     expect(steps.find((s) => s.id === 'addresses')?.state).toBe('current')
@@ -58,18 +58,17 @@ describe('buildSteps', () => {
   })
 
   it('marks everything done once verified with an address', () => {
-    const steps = buildSteps({ active: true, seatsUsed: 2 })
+    const steps = buildSteps({ active: true, addressesUsed: 2 })
     expect(steps.every((s) => s.state === 'done')).toBe(true)
   })
 })
 
 describe('workspace navigation', () => {
   it('offers the tabs in walk order and knows what follows each', () => {
-    expect(WORKSPACE_TABS.map((t) => t.id)).toEqual(['setup', 'participants', 'billing'])
+    expect(WORKSPACE_TABS.map((t) => t.id)).toEqual(['setup', 'participants'])
     expect(nextTab('setup')).toBe('participants')
-    expect(nextTab('participants')).toBe('billing')
     // The last tab has nowhere further to send you.
-    expect(nextTab('billing')).toBeNull()
+    expect(nextTab('participants')).toBeNull()
   })
 
   it('maps every setup step to the tab that finishes it', () => {

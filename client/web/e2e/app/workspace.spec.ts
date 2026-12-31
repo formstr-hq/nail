@@ -6,13 +6,7 @@ const PAYMENT_HASH = 'f'.repeat(64)
 
 /**
  * The Workspace (custom domain) flow: add a domain, publish its DNS, verify,
- * then assign addresses.
- *
- * Pins the fixes this flow needed: add-domain is the first thing on the page,
- * verification status is explicit, the mail records (including the live DKIM
- * value) only appear after verification, npub and hex are both accepted with
- * an "Add my identity" shortcut, several addresses can belong to one pubkey,
- * and a completed seat payment refreshes the seat count without a page reload.
+ * then assign users/aliases in the cart and buy seats and aliases together.
  *
  * All backend calls are stubbed — the client's NIP-98 signing is real (fresh
  * key), the server's answers are scripted.
@@ -22,7 +16,6 @@ const DNS = {
   verify: { name: '_mailstr-verify.acme.com', type: 'TXT', value: 'token-123' },
   mx: { name: 'acme.com', type: 'MX', value: 'mails.stg.mailstr.app', priority: 10 },
   spf: { name: 'acme.com', type: 'TXT', value: 'v=spf1 mx ~all' },
-  // Before verification the backend has no live DKIM key; after, it does.
   dkim: { name: 'dkim._domainkey.acme.com', type: 'TXT', value: 'v=DKIM1; k=rsa; p=PENDING' },
   dmarc: {
     name: '_dmarc.acme.com',
@@ -33,7 +26,6 @@ const DNS = {
 const DKIM_LIVE = 'v=DKIM1; k=rsa; p=LIVEKEY'
 
 async function stubApp(page: import('@playwright/test').Page) {
-  // NIP-05 probes the mail app makes on mount.
   await page.route('**/.well-known/nostr.json*', (route) => {
     const url = new URL(route.request().url())
     const names: Record<string, string> = { _smtp: BRIDGE_PK }
@@ -46,18 +38,27 @@ async function stubApp(page: import('@playwright/test').Page) {
   await page.route('**/get-nip05', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
   )
+  await page.route('**/api/products/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        products: {
+          form: { enabled: true },
+          mail: { enabled: true },
+          workspace: { enabled: true },
+          storage: { enabled: true },
+        },
+      }),
+    }),
+  )
 
   let verified = false
-  const memberAddresses: {
-    id: number
-    member_id: number
-    nip05_id: number
-    status: string
-    address: string
-    local_part: string
-  }[] = []
-
   const deleted = new Set<string>()
+  const entitlements = {
+    member_seats: { total: 0, used: 1, available: 0 },
+    aliases: { total: 0, used: 0, available: 0 },
+  }
   const domains = () =>
     [
       {
@@ -66,8 +67,12 @@ async function stubApp(page: import('@playwright/test').Page) {
         owner_pubkey: BRIDGE_PK,
         status: verified ? 'active' : 'pending',
         verified_at: verified ? '2026-01-01T00:00:00Z' : null,
-        seats_total: 1,
-        seats_used: memberAddresses.length,
+        seats_total: entitlements.member_seats.total,
+        seats_used: entitlements.member_seats.used,
+        member_seats: entitlements.member_seats,
+        aliases: entitlements.aliases,
+        first_purchase: true,
+        seat_pool: { ...entitlements.member_seats, domain_used: entitlements.aliases.used },
       },
       {
         id: 2,
@@ -77,6 +82,8 @@ async function stubApp(page: import('@playwright/test').Page) {
         verified_at: null,
         seats_total: 0,
         seats_used: 0,
+        member_seats: { total: 0, used: 0, available: 0 },
+        aliases: { total: 0, used: 0, available: 0 },
       },
     ].filter((d) => !deleted.has(d.domain))
 
@@ -87,7 +94,6 @@ async function stubApp(page: import('@playwright/test').Page) {
       body: JSON.stringify({ domains: domains() }),
     }),
   )
-  // A pending domain can be removed; the server refuses when addresses remain.
   await page.route('**/api/domains/typo.example', (route) => {
     if (route.request().method() === 'DELETE') {
       deleted.add('typo.example')
@@ -121,55 +127,32 @@ async function stubApp(page: import('@playwright/test').Page) {
   await page.route('**/api/domains/acme.com/rotate-token', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dns: DNS }) }),
   )
-  await page.route('**/api/domains/acme.com/members', async (route) => {
-    if (route.request().method() === 'POST') {
-      const body = route.request().postDataJSON() as { name: string; pubkey: string }
-      const nip05 = 100 + memberAddresses.length
-      memberAddresses.push({
-        id: nip05,
-        member_id: 1,
-        nip05_id: nip05,
-        status: 'active',
-        address: `${body.name}@acme.com`,
-        local_part: body.name,
-      })
-      return route.fulfill({
-        status: 201,
-        contentType: 'application/json',
-        body: JSON.stringify({ address: `${body.name}@acme.com`, seats: { total: 2, used: memberAddresses.length, available: 2 - memberAddresses.length } }),
-      })
-    }
-    const members = [
-      {
-        id: 1,
-        domain_id: 1,
-        pubkey: 'c'.repeat(64),
-        role: 'owner',
-        status: 'active',
-        nip05_id: null,
-        addresses: [],
-      },
-    ]
-    if (memberAddresses.length) {
-      members.push({
-        id: 2,
-        domain_id: 1,
-        pubkey: 'd'.repeat(64),
-        role: 'member',
-        status: 'active',
-        nip05_id: memberAddresses[0].nip05_id,
-        addresses: memberAddresses as never,
-      } as never)
-    }
-    return route.fulfill({
+  await page.route('**/api/domains/acme.com/members', (route) =>
+    route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        members,
-        seats: { total: 2, used: memberAddresses.length, available: 2 - memberAddresses.length },
+        members: [
+          {
+            id: 1,
+            domain_id: 1,
+            pubkey: 'c'.repeat(64),
+            role: 'owner',
+            status: 'active',
+            nip05_id: null,
+            addresses: [],
+          },
+        ],
+        seats: {
+          ...entitlements.member_seats,
+          domain_used: entitlements.aliases.used,
+          member_seats: entitlements.member_seats,
+          aliases: entitlements.aliases,
+          first_purchase: true,
+        },
       }),
-    })
-  })
+    }),
+  )
   await stubCardOff(page)
   await page.route('**/api/workspace/seat-price', (route) =>
     route.fulfill({
@@ -178,15 +161,29 @@ async function stubApp(page: import('@playwright/test').Page) {
       body: JSON.stringify({ pricePerSeatSats: 20, seatPriceUsd: 99, minSeats: 1, maxSeats: 1000 }),
     }),
   )
+  await page.route('**/api/workspace/pricing', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        seat: { priceSats: 50, priceUsdCents: 99, maxQuantity: 1000 },
+        alias: { priceSats: 20, priceUsdCents: 49, maxQuantity: 1000 },
+      }),
+    }),
+  )
   await page.route('**/api/workspace/generate-invoice', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ invoice: 'lnbc1e2e', paymentHash: PAYMENT_HASH, amount: 20, seats: 1, pricePerSeatSats: 20 }),
+      body: JSON.stringify({
+        invoice: 'lnbc1e2e',
+        paymentHash: PAYMENT_HASH,
+        amount: 120,
+        seats: 2,
+        aliases: 1,
+      }),
     }),
   )
-  // DNS-over-HTTPS: the client-side DNS health check queries this. Answers
-  // match the expected records so the check passes; DKIM tracks the live key.
   await page.route('**/dns-query**', (route) => {
     const url = new URL(route.request().url())
     const name = url.searchParams.get('name') ?? ''
@@ -210,8 +207,6 @@ async function stubApp(page: import('@playwright/test').Page) {
 }
 
 test.beforeEach(async ({ page }) => {
-  // The seat-payment watcher opens a WebSocket; fake the payment URL (like the
-  // buy-address spec) so "paid" fires without a real socket.
   await page.addInitScript(
     ([hash]) => {
       const RealSocket = window.WebSocket
@@ -256,14 +251,12 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
-test('workspace setup: add → DNS → verify → assign addresses', async ({ page }) => {
+test('workspace setup: add → DNS → verify → cart → pay', async ({ page }) => {
   await stubApp(page)
   await page.goto('/mails')
   await createAccount(page)
   await completeOnboarding(page)
 
-  // Workspace is reachable only from Settings now (the sidebar entry was
-  // removed): Settings → Workspace → Open workspace setup.
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const settings = page.getByRole('dialog', { name: 'Settings' })
   await settings.getByRole('button', { name: 'Workspace' }).click()
@@ -271,31 +264,18 @@ test('workspace setup: add → DNS → verify → assign addresses', async ({ pa
   await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible()
   await expect(page).toHaveURL(/\/mails\/workspace$/)
 
-  // Add first: the add form is at the top, above the domain list.
-  const addInput = page.getByLabel('Domain name')
-  await expect(addInput).toBeVisible()
+  await expect(page.getByLabel('Domain name')).toBeVisible()
   await expect(page.getByRole('button', { name: 'acme.com', exact: true })).toBeVisible()
-
-  // Status is explicit while pending.
   await expect(page.getByText(/pending verification/i).first()).toBeVisible()
-
-  // Before verification: the verification TXT is shown, mail records are not.
   await expect(page.getByText('token-123')).toBeVisible()
   await expect(page.getByText(/v=DKIM1/)).toHaveCount(0)
 
-  // Verify: mail records appear, including the *live* DKIM value.
   await page.getByRole('button', { name: /verify domain/i }).click()
   await expect(page.getByText(/v=DKIM1; k=rsa; p=LIVEKEY/)).toBeVisible()
   await expect(page.getByText(/mails\.stg\.mailstr\.app/)).toBeVisible()
   await expect(page.getByText(/v=DMARC1; p=reject/)).toBeVisible()
-  await expect(page.getByText(/^Verified/).first()).toBeVisible()
-
-  // The setup trail is above the tabs — it stays visible on every tab, so the
-  // owner always sees the whole path.
   await expect(page.getByRole('list', { name: /setup progress/i })).toBeVisible()
 
-  // The forward step is gated on the DNS health check: run it, confirm the
-  // records are reported correct, then continue to the next step.
   await page.getByRole('button', { name: /check my dns/i }).click()
   await expect(page.getByText(/all the mail records below look correct/i)).toBeVisible()
   await page.getByRole('button', { name: /continue to participants/i }).click()
@@ -304,43 +284,66 @@ test('workspace setup: add → DNS → verify → assign addresses', async ({ pa
     'true',
   )
 
-  // Members: "Add my identity" fills the npub form of the signed-in key.
-  await page.getByRole('button', { name: /add my identity/i }).click()
-  await expect(page.getByLabel('Identity pubkey')).toHaveValue(/^npub1/)
+  // Participants shows the read-only mapping; management opens in a modal.
+  await page.getByRole('button', { name: /manage users and addresses/i }).click()
+  const dialog = page.getByRole('dialog', { name: /manage users and addresses/i })
+  await expect(dialog).toBeVisible()
+  // The form controls must not overflow the modal horizontally.
+  await expect
+    .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    .toBe(true)
 
-  // Assign two addresses to the same pubkey — allowed, and both listed.
-  await page.getByLabel('Address name').fill('contact')
-  await page.getByRole('button', { name: /^assign$/i }).click()
-  await expect(page.getByText('contact@acme.com')).toBeVisible()
-  // The identity field clears after each assign, so re-fill it (same key) and
-  // add a second address.
-  await page.getByRole('button', { name: /add my identity/i }).click()
-  await page.getByLabel('Address name').fill('sales')
-  await page.getByRole('button', { name: /^assign$/i }).click()
-  await expect(page.getByText('sales@acme.com')).toBeVisible()
-  await expect(page.getByText('contact@acme.com')).toBeVisible()
+  // Add an alias to the owner: the cart shows the price breakup on the side.
+  await page.getByPlaceholder('alias').fill('contact')
+  await page.getByRole('checkbox', { name: /cccccccc/i }).check()
+  await page.getByRole('button', { name: /add to cart/i }).nth(1).click()
+  await expect(page.getByText(/1 × alias/i)).toBeVisible()
+  // 1 owner seat + 1 alias = $0.99 + $0.49 = $1.48
+  await expect(page.getByText('$1.48').first()).toBeVisible()
 
-  // With every seat in use, Participants points the owner at Billing through
-  // the "Buy seats" button; clicking it opens the Billing tab.
-  await page.getByRole('button', { name: /buy seats/i }).click()
-  await expect(page.getByRole('tab', { name: /billing/i })).toHaveAttribute(
-    'aria-selected',
-    'true',
-  )
+  // The invoice includes the owner's first user seat and the alias.
+  await expect(page.getByText(/first purchase includes your own user seat/i)).toBeVisible()
+  await page.getByRole('button', { name: /generate invoice/i }).click()
+  // The mocked payment settles right away; the cart clears after payment.
+  await expect(page.getByRole('button', { name: /generate invoice/i })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: /billing/i })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Close' }).click()
 
-  // Billing is flat per-seat with a custom quantity, not fixed packs: the live
-  // total tracks the entered seat count ($0.99/seat).
-  await page.getByLabel('Seats to buy').fill('3')
-  await expect(page.getByText('$2.97')).toBeVisible()
-
-  // Delete a pending domain: no confirmation (it routes nothing), a snackbar
-  // confirms, and it leaves the list.
   await page.getByRole('button', { name: 'Delete typo.example' }).click()
   await expect(page.getByRole('status')).toContainText(/typo\.example removed/i)
   await expect(page.getByRole('button', { name: 'Delete typo.example' })).toHaveCount(0)
 
-  // Back to the mail app is reachable at desktop width (not just mobile).
   await page.getByRole('button', { name: /back to mail/i }).click()
   await expect(page).toHaveURL(/\/mails$/)
-  await expect(page.getByRole('button', { name: /^write$/i })).toBeVisible()
+})
+
+test('workspace cart works on a mobile viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await stubApp(page)
+  await page.goto('/mails')
+  await createAccount(page)
+  await completeOnboarding(page)
+
+  await page.getByRole('button', { name: 'Open folders' }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  await settings.getByRole('button', { name: 'Workspace' }).click()
+  await settings.getByRole('button', { name: /open workspace setup/i }).click()
+
+  await page.getByRole('button', { name: /verify domain/i }).click()
+  await page.getByRole('button', { name: /check my dns/i }).click()
+  await page.getByRole('button', { name: /continue to participants/i }).click()
+  await page.getByRole('button', { name: /manage users and addresses/i }).click()
+  const dialog = page.getByRole('dialog', { name: /manage users and addresses/i })
+  await expect(dialog).toBeVisible()
+  await expect
+    .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    .toBe(true)
+
+  await page.getByPlaceholder('alias').fill('contact')
+  await page.getByRole('checkbox', { name: /cccccccc/i }).check()
+  await page.getByRole('button', { name: /add to cart/i }).nth(1).click()
+  await expect(page.getByText(/1 × alias/i)).toBeVisible()
+  await expect(page.getByText('$1.48').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /generate invoice/i })).toBeVisible()
 })

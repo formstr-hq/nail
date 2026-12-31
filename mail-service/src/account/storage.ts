@@ -5,15 +5,22 @@ import type { Db } from "../db.js";
 import { exposeId } from "./ids.js";
 
 /**
- * Workspace seats carry storage: each seat is a 500 MiB grant in the
- * storage-plans service, held by the owner until an address is assigned, then
- * moved to the member, and back when the address is revoked. Ported from the
- * backend's services/mailstrSeats.ts + storagePlansClient.ts.
+ * Workspace storage: one 500 MiB grant per active member seat.
  *
- * Best-effort, exactly as in the backend: the address and seat are committed
- * first; a failed or unconfigured grant move is logged, and because the
- * reconcile is idempotent (it moves the difference), the next change for that
- * member converges.
+ * A member seat is a membership on one domain, so the grant must say which
+ * domain it belongs to. New grants use the prefix
+ * `workspace:{domain}-member-grant:`; the storage-plans service copies the
+ * prefix into the grant's source reference, which lets a later removal return
+ * only that domain's grant.
+ *
+ * Old deployments moved grants under `workspace:owner:{owner}:`. Those
+ * prefixes are still read and returned, so a migration does not strand
+ * storage. A seat is never granted twice: the reconcile runs for the whole
+ * member across the owner's domains and only moves the difference.
+ *
+ * Best-effort, exactly as in the backend: the member row is committed first; a
+ * failed or unconfigured move is logged, and the idempotent reconcile
+ * converges on the next change.
  */
 
 export interface StorageGrant {
@@ -72,59 +79,88 @@ export function httpStorageClient(baseUrl: string, serviceKey: string): StorageC
   };
 }
 
-/** Grant refs this owner's seats can carry: the npub form, and per-domain legacy refs. */
-async function grantPrefixes(db: Db, owner: string, extraDomainIds: number[]): Promise<string[]> {
-  const domains: Array<{ id: number; legacy_id: number | null }> = await db("domains")
-    .where({ owner_pubkey: owner })
-    .select("id", "legacy_id");
+export interface DomainRef {
+  id: number;
+  legacy_id: number | null;
+  domain: string;
+}
+
+/** The grant prefix for one domain. */
+export function domainGrantPrefix(domain: string): string {
+  return `workspace:${domain}-member-grant:`;
+}
+
+/** Prefixes that may carry this owner's workspace grants (new and legacy). */
+async function grantPrefixes(db: Db, owner: string, domains: DomainRef[]): Promise<string[]> {
   const prefixes = [
+    ...domains.map((d) => domainGrantPrefix(d.domain)),
+    // Legacy: every workspace transfer used the owner prefix.
     `workspace:owner:${owner}:`,
+    // Legacy: domain deletion reclaims used the exposed domain id.
     ...domains.map((d) => `workspace:${exposeId(d.legacy_id, d.id)}:`),
-    ...extraDomainIds.map((id) => `workspace:${id}:`),
   ];
   return prefixes.filter((p, i, all) => all.indexOf(p) === i);
 }
 
-/** Addresses this member holds across every domain the owner owns = seats. */
-async function activeSeats(db: Db, owner: string, member: string): Promise<number> {
-  const row = await db("address_holders as h")
-    .join("workspace_members as m", "m.id", "h.member_id")
+async function ownerDomains(db: Db, owner: string): Promise<DomainRef[]> {
+  return db("domains")
+    .where({ owner_pubkey: owner })
+    .orderBy("id")
+    .select("id", "legacy_id", "domain");
+}
+
+/** Domains where this pubkey has an active member seat. */
+async function memberDomains(db: Db, owner: string, member: string): Promise<DomainRef[]> {
+  return db("workspace_members as m")
     .join("domains as d", "d.id", "m.domain_id")
     .where("d.owner_pubkey", owner)
     .where("m.pubkey", member)
-    .where("h.status", "active")
-    .count<{ count: string }[]>("h.id as count")
-    .first();
-  return Number(row?.count ?? 0);
+    .where("m.status", "active")
+    .orderBy("d.id")
+    .select("d.id", "d.legacy_id", "d.domain");
+}
+
+function liveGrants(grants: StorageGrant[] | null, prefixes: string[]): StorageGrant[] {
+  const now = Date.now();
+  return (grants ?? []).filter(
+    (g) =>
+      g.source === "workspace" &&
+      prefixes.some((p) => (g.sourceRef ?? "").startsWith(p)) &&
+      new Date(g.startsAt).getTime() <= now &&
+      new Date(g.expiresAt).getTime() > now,
+  );
 }
 
 /**
- * Make a member's workspace grants match their held addresses: one grant per
- * address, surplus back to the owner. `extraDomainIds` (exposed ids) lets a
- * domain delete reclaim grants that carry the deleted domain's legacy ref.
+ * Make a member's workspace grants match their active member seats across the
+ * owner's domains.
+ *
+ * `hintDomainId` is the domain whose seat just ended; its grant is returned
+ * first so the allocation that paid for that seat is the one released.
+ * `extraPrefixes` lets a caller reclaim grants for a domain that has already
+ * been deleted.
  */
 export async function reconcileMemberGrants(
   db: Db,
   client: StorageClient | null,
   owner: string,
   member: string,
-  extraDomainIds: number[] = [],
+  options: { hintDomainId?: number; extraPrefixes?: string[] } = {},
 ): Promise<{ seats: number; held: number; moved: number }> {
-  const seats = await activeSeats(db, owner, member);
+  const [domains, seatsOn] = await Promise.all([ownerDomains(db, owner), memberDomains(db, owner, member)]);
+  const seats = seatsOn.length;
   if (!client) {
     console.warn(`mail-service: storage-plans not configured; grant move for ${member.slice(0, 8)} skipped`);
     return { seats, held: 0, moved: 0 };
   }
-  const prefixes = await grantPrefixes(db, owner, extraDomainIds);
+
+  const prefixes = await grantPrefixes(db, owner, domains);
+  const allPrefixes = [...prefixes, ...(options.extraPrefixes ?? [])].filter(
+    (p, i, all) => all.indexOf(p) === i,
+  );
   const grants = await client.getGrants(member).catch(() => null);
-  const now = Date.now();
-  const held = (grants ?? []).filter(
-    (g) =>
-      g.source === "workspace" &&
-      prefixes.some((p) => (g.sourceRef ?? "").startsWith(p)) &&
-      new Date(g.startsAt).getTime() <= now &&
-      new Date(g.expiresAt).getTime() > now,
-  ).length;
+  const live = liveGrants(grants, allPrefixes);
+  const held = live.length;
 
   // The owner already holds every unassigned grant.
   if (member === owner) return { seats, held, moved: 0 };
@@ -134,11 +170,40 @@ export async function reconcileMemberGrants(
   const [from, to] = diff > 0 ? [owner, member] : [member, owner];
   let remaining = Math.abs(diff);
   let moved = 0;
-  for (const prefix of prefixes) {
+
+  // Give new seats the domain label. Return the hinted domain first.
+  const preferred = [
+    ...(options.hintDomainId != null
+      ? domains.filter((d) => d.id === options.hintDomainId)
+      : []),
+    ...seatsOn,
+    ...domains,
+  ];
+  const ordered = preferred.filter((d, i, all) => all.findIndex((x) => x.id === d.id) === i);
+  for (const domain of ordered) {
+    if (remaining <= 0) break;
+    const n = await client.transfer({
+      fromNpub: npub(from),
+      toNpub: npub(to),
+      sourceRefPrefix: domainGrantPrefix(domain.domain),
+      count: remaining,
+    });
+    moved += n;
+    remaining -= n;
+  }
+
+  // Older grants only carry the owner/legacy prefixes. Return those if the
+  // domain-labelled grants did not cover the whole difference.
+  const fallback = [
+    ...prefixes.filter((p) => p === `workspace:owner:${owner}:`),
+    ...(options.extraPrefixes ?? []),
+  ];
+  for (const prefix of fallback) {
     if (remaining <= 0) break;
     const n = await client.transfer({ fromNpub: npub(from), toNpub: npub(to), sourceRefPrefix: prefix, count: remaining });
     moved += n;
     remaining -= n;
   }
+
   return { seats, held, moved };
 }

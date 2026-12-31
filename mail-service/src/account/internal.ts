@@ -5,8 +5,10 @@ import { nip19 } from "nostr-tools";
 import type { Config } from "../config.js";
 import type { Db } from "../db.js";
 import { resolveAddress } from "../repo.js";
+import { domainEntitlements, syncDomainCounters } from "./seats.js";
+import { applyWorkspaceCart, CartError, planWorkspaceCart, type WorkspaceDomainRow } from "./cart.js";
 import { exposeId, idLookup } from "./ids.js";
-import { ensurePool, poolView } from "./seats.js";
+import { reconcileMemberGrants, type StorageClient } from "./storage.js";
 
 /**
  * The backend's handoff into the mail service (it keeps payments; the mail
@@ -14,12 +16,14 @@ import { ensurePool, poolView } from "./seats.js";
  * reachable without it. Every call is keyed by the backend's order reference
  * and safe to repeat — the backend delivers from an outbox and retries.
  *
- *   POST /internal/names/reserve   hold a name for an order
- *   POST /internal/names/release   the order can no longer be paid: let the name go
- *   POST /internal/fulfil/name     a paid name: create it (or confirm it)
- *   POST /internal/fulfil/seats    a paid seat pack: credit the owner's pool
- *   GET  /internal/addresses       held addresses of a pubkey (backend views)
- *   GET  /internal/domains/:domain a domain and its owner's pool (seat checkout)
+ *   POST /internal/names/reserve      hold a name for an order
+ *   POST /internal/names/release      the order can no longer be paid: let the name go
+ *   POST /internal/fulfil/name        a paid name: create it (or confirm it)
+ *   POST /internal/fulfil/seats       a legacy seat pack: add member seats
+ *   POST /internal/workspace/validate check a cart (quantities + assignments)
+ *   POST /internal/workspace/apply    a paid workspace cart: credit and assign
+ *   GET  /internal/domains/:domain    a domain, its managers and entitlements
+ *   GET  /internal/addresses          held addresses of a pubkey (backend views)
  */
 
 const PUBKEY_RE = /^[0-9a-f]{64}$/;
@@ -64,7 +68,25 @@ export async function heldNip05Rows(db: Db, pubkey: string) {
   }));
 }
 
-export function internalRouter(db: Knex, config: Config): express.Router {
+function normalizeDomain(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase().replace(/\.$/, "");
+}
+
+const DOMAIN_COLUMNS = [
+  "id",
+  "legacy_id",
+  "domain",
+  "owner_pubkey",
+  "status",
+  "member_seats_total",
+  "alias_credits_total",
+] as const;
+
+export function internalRouter(
+  db: Knex,
+  config: Config,
+  deps: { storage: StorageClient | null } = { storage: null },
+): express.Router {
   const router = express.Router();
 
   const authorized: express.RequestHandler = (req, res, next) => {
@@ -80,6 +102,20 @@ export function internalRouter(db: Knex, config: Config): express.Router {
 
   const bad = (res: express.Response, error: string) => res.status(400).json({ error });
 
+  const domainByName = (name: string) =>
+    db("domains").where({ domain: name }).first(...DOMAIN_COLUMNS) as Promise<
+      (WorkspaceDomainRow & { legacy_id: number | null }) | undefined
+    >;
+
+  const managersOf = async (domainId: number): Promise<string[]> => {
+    const rows: Array<{ pubkey: string }> = await db("workspace_members")
+      .where({ domain_id: domainId, status: "active" })
+      .whereIn("role", ["owner", "admin"])
+      .orderBy("id")
+      .select("pubkey");
+    return rows.map((r) => r.pubkey);
+  };
+
   router.post("/internal/names/reserve", ...pre, async (req, res) => {
     try {
       const { order_ref, pubkey, local_part, domain } = req.body ?? {};
@@ -87,7 +123,7 @@ export function internalRouter(db: Knex, config: Config): express.Router {
       if (typeof pubkey !== "string" || !PUBKEY_RE.test(pubkey)) return bad(res, "A valid hex pubkey is required");
       if (typeof local_part !== "string" || !local_part.trim()) return bad(res, "local_part is required");
       const name = local_part.trim().toLowerCase();
-      const dom = String(domain ?? config.platformDomains[0] ?? "").trim().toLowerCase();
+      const dom = normalizeDomain(domain ?? config.platformDomains[0] ?? "");
 
       await db.transaction(async (trx) => {
         // Serialise reservations of one name (no row to lock yet: an advisory lock on the name).
@@ -142,7 +178,7 @@ export function internalRouter(db: Knex, config: Config): express.Router {
       if (typeof pubkey !== "string" || !PUBKEY_RE.test(pubkey)) return bad(res, "A valid hex pubkey is required");
       if (typeof local_part !== "string" || !local_part.trim()) return bad(res, "local_part is required");
       const name = local_part.trim().toLowerCase();
-      const dom = String(domain ?? config.platformDomains[0] ?? "").trim().toLowerCase();
+      const dom = normalizeDomain(domain ?? config.platformDomains[0] ?? "");
       if (npubMismatch(name, pubkey)) {
         return res.status(422).json({ error: `refusing to bind npub address ${name} to a different key` });
       }
@@ -172,7 +208,7 @@ export function internalRouter(db: Knex, config: Config): express.Router {
         } else {
           if (await reservedByOther(trx, name, dom, order_ref)) return { status: "taken" as const };
           const [address] = await trx("addresses").insert({ local_part: name, domain: dom, status: "active" }).returning("id");
-          await trx("address_holders").insert({ address_id: address.id, pubkey });
+          await trx("address_holders").insert({ address_id: address.id, pubkey, is_public: true });
           addressId = address.id;
         }
         const outcome = held ? ("already" as const) : ("created" as const);
@@ -189,53 +225,203 @@ export function internalRouter(db: Knex, config: Config): express.Router {
     }
   });
 
+  // Legacy seat packs: the backend on `main` sold address seats. They become
+  // member seats on the named domain. New deployments use /internal/workspace/apply.
   router.post("/internal/fulfil/seats", ...pre, async (req, res) => {
     try {
-      const { order_ref, owner_pubkey, seats, domain_id } = req.body ?? {};
+      const { order_ref, owner_pubkey, seats, domain_id, domain } = req.body ?? {};
       if (typeof order_ref !== "string" || !order_ref) return bad(res, "order_ref is required");
       if (typeof owner_pubkey !== "string" || !PUBKEY_RE.test(owner_pubkey)) return bad(res, "A valid hex owner_pubkey is required");
       if (!Number.isInteger(seats) || seats <= 0) return bad(res, "seats must be a positive integer");
 
-      const credited = await db.transaction(async (trx) => {
-        const inserted = await trx("seat_credits").insert({ order_ref, owner_pubkey, seats }).onConflict("order_ref").ignore().returning("id");
-        if (!inserted.length) return false;
-        // Seed the pool first (from the domain counters), then add — as the backend does.
-        await ensurePool(trx, owner_pubkey);
-        await trx("seat_pools").where({ owner_pubkey }).increment("seats_total", seats).update({ updated_at: trx.fn.now() });
-        // Mirror on the domain only while the credited owner still owns it.
-        const lookup = domain_id != null ? idLookup(domain_id, "legacy_id") : null;
-        if (lookup) {
-          await trx("domains")
-            .where(lookup.column, lookup.value)
-            .where({ owner_pubkey })
-            .increment("seats_total", seats)
-            .update({ updated_at: trx.fn.now() });
+      const target = await (async () => {
+        if (domain != null) return domainByName(normalizeDomain(domain));
+        if (domain_id != null) {
+          const lookup = idLookup(domain_id, "legacy_id");
+          if (!lookup) return undefined;
+          return db("domains").where(lookup.column, lookup.value).first(...DOMAIN_COLUMNS) as Promise<
+            (WorkspaceDomainRow & { legacy_id: number | null }) | undefined
+          >;
         }
+        const owned = await db("domains").where({ owner_pubkey }).select(...DOMAIN_COLUMNS);
+        return owned.length === 1 ? (owned[0] as WorkspaceDomainRow) : undefined;
+      })();
+      if (!target) return bad(res, "domain or domain_id is required");
+      if (target.owner_pubkey !== owner_pubkey) return res.status(409).json({ error: "Domain is not owned by this pubkey" });
+
+      const credited = await db.transaction(async (trx) => {
+        const inserted = await trx("workspace_order_credits")
+          .insert({ order_ref, domain_id: target.id, seats, aliases: 0, cart: null })
+          .onConflict("order_ref")
+          .ignore()
+          .returning("id");
+        if (!inserted.length) return false;
+        await trx("domains")
+          .where({ id: target.id })
+          .increment("member_seats_total", seats)
+          .update({ updated_at: trx.fn.now() });
+        await syncDomainCounters(trx, target.id);
         return true;
       });
-      res.json({ credited: true, already: !credited });
+      res.json({ credited: true, already: !credited, domain: target.domain });
     } catch (error) {
       console.error("mail-service: fulfil seats failed:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  // Seat checkout: the backend validates a seat purchase against the domain
-  // as the mail service has it (owner, status, the owner's pool).
+  // Validate a cart against a domain before the backend charges for it.
+  router.post("/internal/workspace/validate", ...pre, async (req, res) => {
+    try {
+      const name = normalizeDomain(req.body?.domain);
+      const seats = Number(req.body?.seats ?? 0);
+      const aliases = Number(req.body?.aliases ?? 0);
+      if (!Number.isInteger(seats) || seats < 0 || !Number.isInteger(aliases) || aliases < 0) {
+        return bad(res, "seats and aliases must be non-negative integers");
+      }
+      if (seats + aliases <= 0) return bad(res, "seats or aliases must be positive");
+      const domain = await domainByName(name);
+      if (!domain) return res.status(404).json({ error: "Domain not registered" });
+      if (domain.status === "suspended") return res.status(400).json({ error: "Domain is suspended; contact support" });
+      const plan = await planWorkspaceCart(db, domain, req.body?.cart, { seats, aliases });
+      res.json({
+        ok: true,
+        needed: { seats: plan.neededSeats, aliases: plan.neededAliases },
+        entitlements: await domainEntitlements(db, domain.id),
+      });
+    } catch (error) {
+      if (error instanceof CartError) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      console.error("mail-service: validate workspace cart failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Apply one paid workspace cart. The order reference is the idempotency key.
+  router.post("/internal/workspace/apply", ...pre, async (req, res) => {
+    try {
+      const order_ref = String(req.body?.order_ref ?? "");
+      const name = normalizeDomain(req.body?.domain);
+      const seats = Number(req.body?.seats ?? 0);
+      const aliases = Number(req.body?.aliases ?? 0);
+      const rawCart = req.body?.cart ?? { members: [], aliases: [] };
+      if (!order_ref) return bad(res, "order_ref is required");
+      if (!Number.isInteger(seats) || seats < 0 || !Number.isInteger(aliases) || aliases < 0) {
+        return bad(res, "seats and aliases must be non-negative integers");
+      }
+      if (seats + aliases <= 0) return bad(res, "seats or aliases must be positive");
+      const domain = await domainByName(name);
+      if (!domain) return res.status(404).json({ error: "Domain not registered" });
+
+      const outcome = await db.transaction(async (trx) => {
+        const inserted = await trx("workspace_order_credits")
+          .insert({
+            order_ref,
+            domain_id: domain.id,
+            seats,
+            aliases,
+            cart: JSON.stringify(rawCart),
+          })
+          .onConflict("order_ref")
+          .ignore()
+          .returning("id");
+        if (!inserted.length) {
+          const existing = await trx("workspace_order_credits").where({ order_ref }).first("domain_id");
+          if (existing && existing.domain_id !== domain.id) {
+            throw Object.assign(new Error("order belongs to another domain"), { http: 409 });
+          }
+          return { applied: false, already: true, addedPubkeys: [] as string[] };
+        }
+
+        const current = (await trx("domains")
+          .where({ id: domain.id })
+          .forUpdate()
+          .first(...DOMAIN_COLUMNS)) as WorkspaceDomainRow;
+        const plan = await planWorkspaceCart(trx, current, rawCart, { seats, aliases }, { mode: "apply" });
+        const next = {
+          ...current,
+          member_seats_total: Number(current.member_seats_total) + seats,
+          alias_credits_total: Number(current.alias_credits_total) + aliases,
+        };
+        await trx("domains")
+          .where({ id: domain.id })
+          .update({
+            member_seats_total: next.member_seats_total,
+            alias_credits_total: next.alias_credits_total,
+            updated_at: trx.fn.now(),
+          });
+        const applied = await applyWorkspaceCart(trx, next, plan.cart);
+        await trx("workspace_order_credits")
+          .where({ id: inserted[0].id })
+          .update({ cart: JSON.stringify(plan.cart) });
+        await syncDomainCounters(trx, domain.id);
+        return { applied: true, already: false, addedPubkeys: applied.addedPubkeys };
+      });
+
+      if (outcome.applied) {
+        for (const pubkey of outcome.addedPubkeys) {
+          await reconcileMemberGrants(db, deps.storage, domain.owner_pubkey, pubkey, {
+            hintDomainId: domain.id,
+          }).catch((error) =>
+            console.error("mail-service: seat grant move failed:", (error as Error).message),
+          );
+        }
+      }
+      res.json({
+        applied: outcome.applied,
+        already: outcome.already,
+        domain: domain.domain,
+        entitlements: await domainEntitlements(db, domain.id),
+      });
+    } catch (error) {
+      if (error instanceof CartError) {
+        return res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+      }
+      if ((error as { http?: number }).http === 409) {
+        return res.status(409).json({ error: "This order belongs to another domain" });
+      }
+      console.error("mail-service: apply workspace cart failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Domain checkout: the backend validates purchases against the domain as the
+  // mail service has it, including who may manage it.
   router.get("/internal/domains/:domain", authorized, async (req, res) => {
     try {
-      const name = String(req.params.domain).trim().toLowerCase().replace(/\.$/, "");
-      const d = await db("domains").where({ domain: name }).first("id", "legacy_id", "domain", "owner_pubkey", "status");
+      const name = normalizeDomain(req.params.domain);
+      const d = await domainByName(name);
       if (!d) return res.status(404).json({ error: "Domain not registered" });
       res.json({
         id: exposeId(d.legacy_id, d.id),
         domain: d.domain,
         owner_pubkey: d.owner_pubkey,
         status: d.status,
-        pool: await poolView(db, d.owner_pubkey),
+        managers: await managersOf(d.id),
+        entitlements: await domainEntitlements(db, d.id),
       });
     } catch (error) {
       console.error("mail-service: internal domain failed:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  router.get("/internal/domains/:domain/quote", authorized, async (req, res) => {
+    try {
+      const name = normalizeDomain(req.params.domain);
+      const d = await domainByName(name);
+      if (!d) return res.status(404).json({ error: "Domain not registered" });
+      const e = await domainEntitlements(db, d.id);
+      if (!e) return res.status(404).json({ error: "Domain not registered" });
+      res.json({
+        domain: d.domain,
+        owner_pubkey: d.owner_pubkey,
+        member_seats: e.member_seats,
+        aliases: e.aliases,
+      });
+    } catch (error) {
+      console.error("mail-service: internal quote failed:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });

@@ -8,18 +8,21 @@ import { nip19 } from 'nostr-tools'
 import '@/app/components/test-utils'
 import { DnsPanel } from './DnsPanel'
 import { SetupProgress, VerifyStatus } from './presenters'
-import { AddMemberForm } from './members'
-import { SeatsPanel } from './billing'
+import { AddAliasForm, AddUserForm } from './members'
 import { DomainsPanel } from './DomainsPanel'
 import { MemberRow } from './memberRow'
 import { buildSteps } from './workspaceUi'
-import type { DomainDnsRecords, WorkspaceDomain, WorkspaceMember } from '@/app/lib/api/workspace'
+import type { DomainDnsRecords, WorkspaceMember } from '@/app/lib/api/workspace'
 
 vi.mock('@/lib/payments/seatLimits', () => ({
   fetchSeatLimits: vi.fn().mockResolvedValue({
     minSeats: 1,
     maxSeats: 1000,
     seatPriceUsd: 99,
+  }),
+  fetchWorkspacePricing: vi.fn().mockResolvedValue({
+    seat: { priceSats: 50, priceUsdCents: 99, maxQuantity: 1000 },
+    alias: { priceSats: 20, priceUsdCents: 49, maxQuantity: 1000 },
   }),
 }))
 
@@ -133,16 +136,15 @@ describe('DnsPanel', () => {
   })
 })
 
-describe('AddMemberForm', () => {
+describe('AddUserForm and AddAliasForm', () => {
   it('fills the signed-in identity with "Add my identity"', async () => {
     const user = userEvent.setup()
     render(
-      <AddMemberForm
-        active={{} as never}
+      <AddUserForm
         domain="acme.com"
         disabled={false}
         ownPubkey={HEX}
-        onAssigned={() => {}}
+        onAdd={() => true}
       />,
     )
     expect(screen.getByLabelText('Identity pubkey')).toHaveValue('')
@@ -150,63 +152,34 @@ describe('AddMemberForm', () => {
     expect(screen.getByLabelText('Identity pubkey')).toHaveValue(NPUB)
   })
 
-  it('explains that hex and npub are the same key', () => {
+  it('stages a new user in the cart with the chosen role', async () => {
+    const user = userEvent.setup()
+    const onAdd = vi.fn(() => true)
+    render(<AddUserForm domain="acme.com" disabled={false} ownPubkey={HEX} onAdd={onAdd} />)
+    await user.type(screen.getByLabelText('Identity pubkey'), NPUB)
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin')
+    await user.click(screen.getByRole('button', { name: /add to cart/i }))
+    expect(onAdd).toHaveBeenCalledWith(HEX, 'admin')
+  })
+
+  it('assigns an alias to one or more chosen users', async () => {
+    const user = userEvent.setup()
+    const onAdd = vi.fn(() => true)
     render(
-      <AddMemberForm
-        active={{} as never}
+      <AddAliasForm
         domain="acme.com"
         disabled={false}
-        ownPubkey={HEX}
-        onAssigned={() => {}}
+        options={[
+          { pubkey: HEX, label: 'aaaa…owner', pending: false },
+          { pubkey: NPUB, label: 'bbbb…new', pending: true },
+        ]}
+        onAdd={onAdd}
       />,
     )
-    expect(screen.getByText(/same key in raw form/i)).toBeInTheDocument()
-  })
-})
-
-describe('SeatsPanel', () => {
-  it('shows the shared npub pool, not a per-domain balance', () => {
-    const domain: WorkspaceDomain = {
-      id: 1,
-      domain: 'acme.com',
-      owner_pubkey: HEX,
-      status: 'active',
-      seats_total: 10,
-      seats_used: 3,
-      seat_pool: { total: 10, used: 5, available: 5, domain_used: 3 },
-    }
-    render(
-      <SeatsPanel
-        active={{ signEvent: vi.fn() } as never}
-        domain={domain}
-        seatPool={domain.seat_pool!}
-        onPurchased={async () => {}}
-      />,
-    )
-    expect(screen.getByText(/5 available/)).toBeInTheDocument()
-    expect(screen.getByText(/shared across every domain you own/i)).toBeInTheDocument()
-    expect(screen.getByText(/This domain uses 3 of your\s+shared seats/i)).toBeInTheDocument()
-  })
-
-  it('shows the pause notice instead of the buy controls when purchases are disabled', () => {
-    const domain: WorkspaceDomain = {
-      id: 1,
-      domain: 'acme.com',
-      owner_pubkey: HEX,
-      status: 'active',
-      seat_pool: { total: 10, used: 5, available: 5, domain_used: 3 },
-    }
-    render(
-      <SeatsPanel
-        active={{ signEvent: vi.fn() } as never}
-        domain={domain}
-        seatPool={domain.seat_pool!}
-        disabled
-        onPurchased={async () => {}}
-      />,
-    )
-    expect(screen.getByText(/purchases are temporarily paused/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /buy seats/i })).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Alias name'), 'team')
+    await user.click(screen.getByLabelText('aaaa…owner'))
+    await user.click(screen.getByRole('button', { name: /add to cart/i }))
+    expect(onAdd).toHaveBeenCalledWith('team', [HEX])
   })
 })
 
@@ -230,7 +203,7 @@ describe('DomainsPanel', () => {
 
 describe('SetupProgress', () => {
   it('renders a breadcrumb trail with the current step emphasised', () => {
-    render(<SetupProgress steps={buildSteps({ active: false, seatsUsed: 0 })} />)
+    render(<SetupProgress steps={buildSteps({ active: false, addressesUsed: 0 })} />)
     const trail = screen.getByRole('list', { name: /setup progress/i })
     // Every step appears as a crumb, and the current one is marked.
     expect(within(trail).getByText('Add your domain')).toBeInTheDocument()
@@ -245,12 +218,12 @@ describe('SetupProgress', () => {
     const onGoToStep = vi.fn()
     render(
       <SetupProgress
-        steps={buildSteps({ active: true, seatsUsed: 0 })}
+        steps={buildSteps({ active: true, addressesUsed: 0 })}
         onGoToStep={onGoToStep}
       />,
     )
     // "Assign addresses" lives on the Participants tab.
-    await user.click(screen.getByRole('button', { name: /assign addresses/i }))
+    await user.click(screen.getByRole('button', { name: /assign aliases/i }))
     expect(onGoToStep).toHaveBeenCalledWith('participants')
   })
 })
@@ -276,6 +249,8 @@ describe('MemberRow', () => {
         domain="acme.com"
         busy={false}
         onRevokeAddress={onRevoke}
+        onAddHolder={async () => {}}
+        onRemoveHolder={() => {}}
         onRemove={() => {}}
       />,
     )

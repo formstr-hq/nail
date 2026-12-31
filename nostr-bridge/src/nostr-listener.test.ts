@@ -41,7 +41,7 @@ function fakeTransport() {
 }
 
 function foundResult(pubkey: string): Nip05Result {
-  return { status: "found", pubkey };
+  return { status: "found", pubkey, pubkeys: [pubkey] };
 }
 
 describe("handleWrap", () => {

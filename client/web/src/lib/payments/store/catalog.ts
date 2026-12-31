@@ -1,6 +1,6 @@
 import { getMailTiers, type MailTier } from '@/lib/api'
 import type { PayOrder } from '../types'
-import { fetchSeatPacks, type StorePlatform } from './api'
+import { fetchAliasPacks, fetchSeatPacks, type StorePlatform } from './api'
 import { currentPlatform, initStore, type ProductKind } from './iap'
 
 export interface Sku {
@@ -14,12 +14,22 @@ export function mailSku(tier: MailTier | null | undefined, platform: StorePlatfo
   return id ? { id, kind: 'non_consumable' } : null
 }
 
-/** The SKU for a seat pack on this platform. */
+/** The SKU for a user-seat pack on this platform. */
 export async function packSku(
   seats: number,
   platform: StorePlatform = currentPlatform(),
 ): Promise<Sku | null> {
   const pack = (await fetchSeatPacks()).find((p) => p.seats === seats)
+  const id = pack?.[platform]
+  return id ? { id, kind: 'consumable' } : null
+}
+
+/** The SKU for an alias pack on this platform. */
+export async function aliasPackSku(
+  aliases: number,
+  platform: StorePlatform = currentPlatform(),
+): Promise<Sku | null> {
+  const pack = (await fetchAliasPacks()).find((p) => p.aliases === aliases)
   const id = pack?.[platform]
   return id ? { id, kind: 'consumable' } : null
 }
@@ -32,7 +42,11 @@ export async function packSku(
 export async function initCatalog(): Promise<void> {
   const platform = currentPlatform()
   const skus: Sku[] = []
-  const [tiers, packs] = await Promise.allSettled([getMailTiers(), fetchSeatPacks()])
+  const [tiers, packs, aliasPacks] = await Promise.allSettled([
+    getMailTiers(),
+    fetchSeatPacks(),
+    fetchAliasPacks(),
+  ])
   if (tiers.status === 'fulfilled') {
     for (const tier of tiers.value) {
       const sku = mailSku(tier, platform)
@@ -45,11 +59,19 @@ export async function initCatalog(): Promise<void> {
       if (id) skus.push({ id, kind: 'consumable' })
     }
   }
+  if (aliasPacks.status === 'fulfilled') {
+    for (const pack of aliasPacks.value) {
+      const id = pack[platform]
+      if (id) skus.push({ id, kind: 'consumable' })
+    }
+  }
   await initStore(skus)
 }
 
 /** The SKU an order is for. */
 export async function skuForOrder(order: PayOrder, tier: MailTier | null | undefined): Promise<Sku | null> {
   if (order.product === 'mail') return mailSku(tier)
-  return 'packSeats' in order ? packSku(order.packSeats) : null
+  if ('packSeats' in order) return packSku(order.packSeats)
+  if ('packAliases' in order) return aliasPackSku(order.packAliases)
+  return null
 }

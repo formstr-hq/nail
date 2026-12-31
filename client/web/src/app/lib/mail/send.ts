@@ -76,7 +76,7 @@ async function nip05OwnsFrom(from: string, senderPubkey: string): Promise<Owners
   const verdict = await lookupNip05ForAuth(from)
   if (verdict.status === 'error') return 'unknown'
   if (verdict.status === 'not-found') return 'not-owned'
-  return verdict.pubkey === senderPubkey ? 'owned' : 'not-owned'
+  return verdict.pubkeys.includes(senderPubkey) ? 'owned' : 'not-owned'
 }
 
 async function senderOwnsFromAddress(

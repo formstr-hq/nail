@@ -96,9 +96,17 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
   for (const d of plan.domains) {
     const [row] = await trx("domains")
       // The backend's created_at is nullable; ours is not.
-      .insert({ ...d, created_at: d.created_at ?? now, updated_at: now })
+      .insert({
+        ...d,
+        created_at: d.created_at ?? now,
+        updated_at: now,
+        member_seats_total: d.seats_total,
+        alias_credits_total: 0,
+      })
       .onConflict("legacy_id")
-      .merge(["domain", "owner_pubkey", "status", "dns_token", "verified_at", "seats_total", "seats_used", "updated_at"])
+      // Seats and aliases are managed here after the switch. An import must
+      // not lower a native purchase.
+      .merge(["domain", "owner_pubkey", "status", "dns_token", "verified_at", "updated_at"])
       .returning(["id", "domain"]);
     domainIdByName.set(row.domain, row.id);
     domainIdByLegacy.set(d.legacy_id, row.id);
@@ -156,28 +164,53 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
     addressIdByLegacy.set(a.legacy_nip05_id, addressId);
     changes.addressesUpserted += 1;
 
-    const holders: Array<{ id: number; pubkey: string; status: string }> = await trx("address_holders")
+    const holders: Array<{ id: number; pubkey: string; status: string; member_id: number | null; legacy_link_id: number | null }> = await trx(
+      "address_holders",
+    )
       .where({ address_id: addressId })
-      .select("id", "pubkey", "status");
-    const liveHolder = holders.find((h) => h.status === "active");
+      .select("id", "pubkey", "status", "member_id", "legacy_link_id");
+    const activeHolders = holders.filter((h) => h.status === "active");
     if (a.live) {
-      if (liveHolder?.pubkey === a.pubkey) {
-        holderIdByAddress.set(addressId, liveHolder.id);
+      const same = activeHolders.find((h) => h.pubkey === a.pubkey);
+      if (same) {
+        holderIdByAddress.set(addressId, same.id);
         continue;
       }
-      if (liveHolder) {
+      // Replace only the holder this import owns. Native holders added after
+      // the switch (a member link, no legacy link) are left in place.
+      const replaceable = activeHolders.filter(
+        (h) => h.member_id == null || (a.link != null && h.legacy_link_id === a.link.legacy_link_id),
+      );
+      if (replaceable.length) {
         await trx("address_holders")
-          .where({ id: liveHolder.id })
-          .update({ status: "revoked", revoked_at: now, updated_at: now, legacy_link_id: null });
-        changes.holdersReplaced += 1;
+          .whereIn("id", replaceable.map((h) => h.id))
+          .update({ status: "revoked", is_public: false, revoked_at: now, updated_at: now, legacy_link_id: null });
+        changes.holdersReplaced += replaceable.length;
       }
-      const [h] = await trx("address_holders").insert({ address_id: addressId, pubkey: a.pubkey }).returning("id");
-      holderIdByAddress.set(addressId, h.id);
+      const previous = holders.find((h) => h.pubkey === a.pubkey);
+      const publicHolder = await trx("address_holders")
+        .where({ address_id: addressId, status: "active", is_public: true })
+        .first("id");
+      const isPublic = publicHolder == null;
+      if (previous) {
+        await trx("address_holders")
+          .where({ id: previous.id })
+          .update({ status: "active", is_public: isPublic, revoked_at: null, updated_at: now });
+        holderIdByAddress.set(addressId, previous.id);
+      } else {
+        const [h] = await trx("address_holders")
+          .insert({ address_id: addressId, pubkey: a.pubkey, status: "active", is_public: isPublic })
+          .returning("id");
+        holderIdByAddress.set(addressId, h.id);
+      }
     } else {
-      if (liveHolder) {
-        await trx("address_holders").where({ id: liveHolder.id }).update({ status: "revoked", revoked_at: now, updated_at: now });
+      // The backend revoked the address: every holder goes. The history keeps
+      // the holder row that the backend last showed.
+      if (activeHolders.length) {
+        await trx("address_holders")
+          .whereIn("id", activeHolders.map((h) => h.id))
+          .update({ status: "revoked", is_public: false, revoked_at: now, updated_at: now });
       }
-      // Keep who held a revoked address, as history.
       const own = holders.find((h) => h.pubkey === a.pubkey);
       if (own) {
         holderIdByAddress.set(addressId, own.id);
@@ -246,16 +279,38 @@ async function applyInTransaction(trx: Knex.Transaction, plan: ImportPlan): Prom
       });
   }
 
-  // --- Seat pools, as the backend reports them.
-  for (const p of plan.seatPools) {
-    await trx("seat_pools")
-      .insert({ ...p, updated_at: now })
-      .onConflict("owner_pubkey")
-      .merge(["seats_total", "seats_used", "updated_at"]);
-    changes.seatPoolsUpserted += 1;
+  // --- Domain entitlements. The old per-domain `seats_total` becomes user
+  // seats. Each domain also gets enough alias credits to cover the addresses
+  // it already has, so an import never puts a live address over capacity.
+  // Existing native purchases are never lowered.
+  for (const d of plan.domains) {
+    const domainId = domainIdByLegacy.get(d.legacy_id);
+    if (domainId == null) continue;
+    const [members, addresses, current] = await Promise.all([
+      trx("workspace_members")
+        .where({ domain_id: domainId, status: "active" })
+        .count<{ count: string }[]>("id as count")
+        .first(),
+      trx("addresses")
+        .where({ domain_id: domainId, status: "active" })
+        .count<{ count: string }[]>("id as count")
+        .first(),
+      trx("domains").where({ id: domainId }).first("member_seats_total", "alias_credits_total"),
+    ]);
+    const addressCount = Number(addresses?.count ?? 0);
+    const used = d.status === "active" ? Number(members?.count ?? 0) : 0;
+    const total = Math.max(Number(current?.member_seats_total ?? 0), d.seats_total);
+    const credits = Math.max(Number(current?.alias_credits_total ?? 0), addressCount);
+    await trx("domains").where({ id: domainId }).update({
+      member_seats_total: total,
+      alias_credits_total: credits,
+      seats_total: total,
+      seats_used: used,
+      updated_at: now,
+    });
   }
 
-  // --- Operators: the backend's set, replaced as a whole.
+  // Operators: the backend's set, replaced as a whole.
   await trx("admins").where({ source: "legacy" }).del();
   if (plan.admins.length) {
     await trx("admins").insert(plan.admins.map((pubkey) => ({ pubkey, source: "legacy" }))).onConflict("pubkey").ignore();

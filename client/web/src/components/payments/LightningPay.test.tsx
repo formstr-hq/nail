@@ -65,7 +65,7 @@ describe('LightningPay', () => {
   })
 
   it('requests a seat invoice for a seat order', async () => {
-    api.createSeatInvoice.mockResolvedValue({ ...INVOICE, seats: 10, pricePerSeatSats: 90 })
+    api.createSeatInvoice.mockResolvedValue({ ...INVOICE, seats: 10, aliases: 0 })
     render(
       <LightningPay
         order={{ product: 'workspace', domain: 'acme.com', seats: 10 }}
@@ -75,7 +75,25 @@ describe('LightningPay', () => {
       />,
     )
     await screen.findByText('lnbc1abc')
-    expect(api.createSeatInvoice).toHaveBeenCalledWith(signer, 'acme.com', 10)
+    expect(api.createSeatInvoice).toHaveBeenCalledWith(signer, 'acme.com', 10, 0, undefined)
+  })
+
+  it('passes the cart and aliases to the invoice request', async () => {
+    api.createSeatInvoice.mockResolvedValue({ ...INVOICE, seats: 1, aliases: 2 })
+    const cart = {
+      members: [{ pubkey: 'b'.repeat(64), role: 'member' as const }],
+      aliases: [{ localPart: 'team', holders: ['b'.repeat(64)] }],
+    }
+    render(
+      <LightningPay
+        order={{ product: 'workspace', domain: 'acme.com', seats: 1, aliases: 2, cart }}
+        signer={signer}
+        onResult={vi.fn()}
+        onError={vi.fn()}
+      />,
+    )
+    await screen.findByText('lnbc1abc')
+    expect(api.createSeatInvoice).toHaveBeenCalledWith(signer, 'acme.com', 1, 2, cart)
   })
 
   it('turns a paid-but-not-provisioned message into needs_attention', async () => {

@@ -8,6 +8,20 @@ export interface SeatLimits {
   seatPriceUsd: number | null
 }
 
+/** The two workspace products, sold separately, and their prices. */
+export interface WorkspacePricing {
+  seat: {
+    priceSats: number
+    priceUsdCents: number | null
+    maxQuantity: number
+  }
+  alias: {
+    priceSats: number
+    priceUsdCents: number | null
+    maxQuantity: number
+  }
+}
+
 const FALLBACK: SeatLimits = { minSeats: 1, maxSeats: 1000, seatPriceUsd: null }
 
 /** The allowed seat range and USD price, or the documented defaults when unreadable. */
@@ -24,5 +38,18 @@ export async function fetchSeatLimits(): Promise<SeatLimits> {
     }
   } catch {
     return FALLBACK
+  }
+}
+
+/** Per-seat and per-alias prices. Null when the server does not report them. */
+export async function fetchWorkspacePricing(): Promise<WorkspacePricing | null> {
+  try {
+    const res = await fetch(apiUrl('/api/workspace/pricing'))
+    if (!res.ok) return null
+    const body = (await res.json()) as Partial<WorkspacePricing>
+    if (!body.seat || !body.alias) return null
+    return body as WorkspacePricing
+  } catch {
+    return null
   }
 }

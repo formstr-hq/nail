@@ -34,6 +34,7 @@ describe("lookupNip05 — platform domains", () => {
     expect(await lookupNip05(`alice@${PLATFORM}`)).toEqual({
       status: "found",
       pubkey: PUBKEY,
+      pubkeys: [PUBKEY],
     });
   });
 
@@ -88,6 +89,7 @@ describe("lookupNip05 — platform domains", () => {
     expect(await lookupNip05(`alice@${PLATFORM}`)).toEqual({
       status: "found",
       pubkey: PUBKEY,
+      pubkeys: [PUBKEY],
     });
   });
 
@@ -112,6 +114,35 @@ describe("lookupNip05 — tenant (workspace) domains", () => {
     expect(await lookupNip05(`alice@${TENANT}`)).toEqual({
       status: "found",
       pubkey: PUBKEY,
+      pubkeys: [PUBKEY],
+    });
+  });
+
+  it("returns every holder from the resolver's pubkeys list", async () => {
+    const OTHER = "b".repeat(64);
+    mockFetch((url) =>
+      url.includes("/api/nip-05/resolve")
+        ? new Response(JSON.stringify({ pubkey: PUBKEY, pubkeys: [PUBKEY, OTHER] }))
+        : Promise.reject(new Error("ENOTFOUND")),
+    );
+    expect(await lookupNip05(`team@${TENANT}`)).toEqual({
+      status: "found",
+      pubkey: PUBKEY,
+      pubkeys: [PUBKEY, OTHER],
+    });
+  });
+
+  it("prefers the resolver for a managed domain, even when the well-known has one name", async () => {
+    const OTHER = "b".repeat(64);
+    mockFetch((url) =>
+      url.includes("/api/nip-05/resolve")
+        ? new Response(JSON.stringify({ pubkey: OTHER, pubkeys: [OTHER] }))
+        : ok({ alice: PUBKEY }),
+    );
+    expect(await lookupNip05(`alice@${TENANT}`, undefined, { preferResolver: true })).toEqual({
+      status: "found",
+      pubkey: OTHER,
+      pubkeys: [OTHER],
     });
   });
 
@@ -170,6 +201,7 @@ describe("lookupNip05 — tenant (workspace) domains", () => {
     expect(await lookupNip05(`alice@${TENANT}`)).toEqual({
       status: "found",
       pubkey: PUBKEY,
+      pubkeys: [PUBKEY],
     });
   });
 
@@ -183,6 +215,7 @@ describe("lookupNip05 — tenant (workspace) domains", () => {
     expect(await lookupNip05(`alice@${TENANT}`)).toEqual({
       status: "found",
       pubkey: PUBKEY,
+      pubkeys: [PUBKEY],
     });
   });
 
@@ -195,6 +228,7 @@ describe("lookupNip05 — tenant (workspace) domains", () => {
     expect(await lookupNip05(`alice@${TENANT}`)).toEqual({
       status: "found",
       pubkey: PUBKEY,
+      pubkeys: [PUBKEY],
     });
   });
 

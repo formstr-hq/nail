@@ -83,7 +83,7 @@ export async function completeOnboarding(db: Db, domain: { id: number; domain: s
           const [address] = await trx("addresses")
             .insert({ local_part: "_smtp", domain: domain.domain, domain_id: domain.id, status: "active" })
             .returning("id");
-          await trx("address_holders").insert({ address_id: address.id, pubkey: bridgePubkey });
+          await trx("address_holders").insert({ address_id: address.id, pubkey: bridgePubkey, is_public: true });
         });
         bridgeIdentity = "created";
       }

@@ -24,6 +24,7 @@ const suite = url ? describe : describe.skip;
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
+const C = "c".repeat(64);
 const ADMIN = "f".repeat(64);
 
 let db: Knex;
@@ -51,7 +52,12 @@ async function address(localPart: string, domain: string, pubkey: string, state:
   const [row] = await db("addresses")
     .insert({ local_part: localPart, domain, domain_id: domainRow?.id ?? null, status: state === "revoked" ? "revoked" : "active" })
     .returning("id");
-  await db("address_holders").insert({ address_id: row.id, pubkey, status: state === "live" ? "active" : "revoked" });
+  await db("address_holders").insert({
+    address_id: row.id,
+    pubkey,
+    status: state === "live" ? "active" : "revoked",
+    is_public: state === "live",
+  });
 }
 
 async function get(path: string, headers: Record<string, string> = {}) {
@@ -65,8 +71,18 @@ suite("read endpoints (real Postgres)", () => {
     await db.migrate.rollback({ migrationSource }, true);
     await db.migrate.latest({ migrationSource });
     await db("domains").insert([
-      { domain: "acme.test", owner_pubkey: A, status: "active" },
-      { domain: "old.test", owner_pubkey: A, status: "suspended" },
+      {
+        domain: "acme.test",
+        owner_pubkey: A,
+        status: "active",
+        member_seats_total: 3,
+        alias_credits_total: 5,
+      },
+      {
+        domain: "old.test",
+        owner_pubkey: A,
+        status: "suspended",
+      },
       { domain: "new.test", owner_pubkey: A, status: "pending" },
     ]);
     await address("alice", "mailstr.app", A);
@@ -162,13 +178,14 @@ suite("read endpoints (real Postgres)", () => {
     it("resolves a held address", async () => {
       expect(await get("/api/nip-05/resolve?address=m1@acme.test")).toEqual({
         status: 200,
-        body: { pubkey: B, address: "m1@acme.test" },
+        body: { pubkey: B, pubkeys: [B], address: "m1@acme.test" },
       });
     });
 
     it("ignores case and surrounding space", async () => {
       expect((await get(`/api/nip-05/resolve?address=${encodeURIComponent("  M1@ACME.test ")}`)).body).toEqual({
         pubkey: B,
+        pubkeys: [B],
         address: "m1@acme.test",
       });
     });
@@ -186,7 +203,11 @@ suite("read endpoints (real Postgres)", () => {
     });
 
     it("is also served at /api/domains/resolve", async () => {
-      expect((await get("/api/domains/resolve?address=m1@acme.test")).body).toEqual({ pubkey: B, address: "m1@acme.test" });
+      expect((await get("/api/domains/resolve?address=m1@acme.test")).body).toEqual({
+        pubkey: B,
+        pubkeys: [B],
+        address: "m1@acme.test",
+      });
     });
   });
 
@@ -209,9 +230,27 @@ suite("read endpoints (real Postgres)", () => {
   });
 
   describe("schema guarantees", () => {
-    it("allows only one live holder per address", async () => {
+    it("allows several live holders, one per npub, with one public holder", async () => {
       const { id } = await db("addresses").where({ local_part: "alice", domain: "mailstr.app" }).first("id");
-      await expect(db("address_holders").insert({ address_id: id, pubkey: B })).rejects.toThrow(/address_holders_one_live/);
+      await expect(
+        db("address_holders").insert({ address_id: id, pubkey: B, status: "active" }),
+      ).resolves.toBeDefined();
+      await expect(
+        db("address_holders").insert({ address_id: id, pubkey: B, status: "active" }),
+      ).rejects.toThrow(/address_holders_live_holder/);
+      await expect(
+        db("address_holders").insert({ address_id: id, pubkey: C, status: "active", is_public: true }),
+      ).rejects.toThrow(/address_holders_one_public/);
+    });
+
+    it("resolves every holder and puts the public one first", async () => {
+      const { id } = await db("addresses").where({ local_part: "m1", domain: "acme.test" }).first("id");
+      await db("address_holders").insert({ address_id: id, pubkey: A, status: "active" });
+      expect((await get("/api/nip-05/resolve?address=m1@acme.test")).body).toEqual({
+        pubkey: B,
+        pubkeys: [B, A],
+        address: "m1@acme.test",
+      });
     });
 
     it("allows only one live address per name, but a revoked name can be reused", async () => {

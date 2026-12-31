@@ -97,6 +97,7 @@ describe('lookupNip05ForAuth', () => {
     await expect(lookupNip05ForAuth('alice@mailstr.app')).resolves.toEqual({
       status: 'found',
       pubkey: PK,
+      pubkeys: [PK],
     })
   })
 
@@ -125,6 +126,7 @@ describe('lookupNip05ForAuth', () => {
     await expect(lookupNip05ForAuth('alice@mailstr.app')).resolves.toEqual({
       status: 'found',
       pubkey: PK,
+      pubkeys: [PK],
     })
   })
 

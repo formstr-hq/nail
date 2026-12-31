@@ -11,8 +11,14 @@ import { wkdHash } from "../wkd.js";
 import { getDkimDnsValue } from "./dkim.js";
 import { buildDnsRecords, newDnsToken } from "./dns.js";
 import { exposeId, idLookup } from "./ids.js";
-import { consumeSeat, domainSeats, ensurePool, ownerSeats, recountOwnerSeats, releaseSeats } from "./seats.js";
-import { reconcileMemberGrants, type StorageClient } from "./storage.js";
+import {
+  consumeAliasCredit,
+  consumeMemberSeat,
+  domainSeats,
+  ownerSeats,
+  syncDomainCounters,
+} from "./seats.js";
+import { domainGrantPrefix, reconcileMemberGrants, type StorageClient } from "./storage.js";
 import { heldNip05Rows, internalRouter, reservedByOther } from "./internal.js";
 import { mailRouter } from "./mail.js";
 import { recordTombstone } from "../import/export.js";
@@ -57,6 +63,8 @@ interface DomainRow {
   updated_at: Date;
   seats_total: number;
   seats_used: number;
+  member_seats_total: number;
+  alias_credits_total: number;
 }
 
 /** A domain as the backend returns its row. */
@@ -72,6 +80,8 @@ function domainJson(d: DomainRow) {
     verified_at: d.verified_at,
     seats_total: d.seats_total,
     seats_used: d.seats_used,
+    member_seats_total: d.member_seats_total,
+    alias_credits_total: d.alias_credits_total,
   };
 }
 
@@ -101,7 +111,41 @@ async function listMembers(db: Db, domain: DomainRow) {
     .whereNot("h.status", "revoked")
     .orderBy("h.created_at", "asc")
     .orderBy("h.id", "asc")
-    .select("h.id", "h.legacy_link_id", "h.member_id", "h.status", "a.id as a_id", "a.legacy_nip05_id", "a.local_part");
+    .select(
+      "h.id",
+      "h.legacy_link_id",
+      "h.member_id",
+      "h.status",
+      "h.is_public",
+      "a.id as a_id",
+      "a.legacy_nip05_id",
+      "a.local_part",
+    );
+
+  // Every holder of every address shown, not only the member whose row this
+  // is. A shared address appears under each of its holders.
+  const addressIds = [...new Set(links.map((l) => l.a_id as number))];
+  const holderRows =
+    addressIds.length === 0
+      ? []
+      : await db("address_holders as h")
+          .whereIn("h.address_id", addressIds)
+          .whereNot("h.status", "revoked")
+          .orderBy("h.is_public", "desc")
+          .orderBy("h.created_at", "asc")
+          .orderBy("h.id", "asc")
+          .select("h.id", "h.legacy_link_id", "h.address_id", "h.pubkey", "h.is_public");
+
+  const holdersByAddress = new Map<number, Array<{ id: number; pubkey: string; is_public: boolean }>>();
+  for (const h of holderRows) {
+    const list = holdersByAddress.get(h.address_id) ?? [];
+    list.push({
+      id: exposeId(h.legacy_link_id, h.id),
+      pubkey: h.pubkey,
+      is_public: Boolean(h.is_public),
+    });
+    holdersByAddress.set(h.address_id, list);
+  }
 
   const domainId = exposeId(domain.legacy_id, domain.id);
   return members.map((m) => {
@@ -129,6 +173,8 @@ async function listMembers(db: Db, domain: DomainRow) {
           status: l.status,
           local_part: l.local_part,
           address: `${l.local_part}@${domain.domain}`,
+          is_public: Boolean(l.is_public),
+          holders: holdersByAddress.get(l.a_id) ?? [],
         })),
     };
   });
@@ -151,8 +197,8 @@ export function accountRouter(
   const router = express.Router();
   const auth = requireNip98(config.authHosts);
   const mailDomain = config.platformDomains[0] ?? "";
-  const grantsFor = (owner: string, member: string, extra: number[] = []) =>
-    reconcileMemberGrants(db, deps.storage, owner, member, extra).catch((error) =>
+  const grantsFor = (owner: string, member: string, hintDomainId?: number, extraPrefixes: string[] = []) =>
+    reconcileMemberGrants(db, deps.storage, owner, member, { hintDomainId, extraPrefixes }).catch((error) =>
       console.error("mail-service: seat grant move failed:", (error as Error).message),
     );
 
@@ -228,13 +274,11 @@ export function accountRouter(
       const members = domain ? await listMembers(db, domain) : [];
       if (domain) {
         await db.transaction(async (trx) => {
-          await ensurePool(trx, domain.owner_pubkey);
           await recordTombstone(trx, "domains", exposeId(domain.legacy_id, domain.id));
           await trx("domains").where({ id: domain.id }).del();
-          await recountOwnerSeats(trx, domain.owner_pubkey);
         });
-        const exposed = exposeId(domain.legacy_id, domain.id);
-        for (const m of members) await grantsFor(domain.owner_pubkey, m.pubkey, [exposed]);
+        const prefix = domainGrantPrefix(domain.domain);
+        for (const m of members) await grantsFor(domain.owner_pubkey, m.pubkey, undefined, [prefix]);
       }
       res.json({ deleted: name });
     } catch (error) {
@@ -261,7 +305,7 @@ export function accountRouter(
 
       const id = await db.transaction(async (trx) => {
         const [address] = await trx("addresses").insert({ local_part: localPart, domain, status: "active" }).returning("id");
-        await trx("address_holders").insert({ address_id: address.id, pubkey });
+        await trx("address_holders").insert({ address_id: address.id, pubkey, is_public: true });
         return address.id as number;
       });
       res.status(201).json({ id, pubkey, nip05: localPart, domain, wkd_hash: null, pgp_pubkey_b64: null });
@@ -354,16 +398,38 @@ export function accountRouter(
 
   router.get("/api/domains/mine", ...pre, auth, async (_req, res) => {
     try {
-      const owner: string = res.locals.pubkey;
+      const caller: string = res.locals.pubkey;
       const [domains, seats] = await Promise.all([
-        db("domains").where({ owner_pubkey: owner }).orderBy("id").select<DomainRow[]>("*"),
-        ownerSeats(db, owner),
+        db("domains as d")
+          .where((q) => {
+            q.where("d.owner_pubkey", caller).orWhereExists(
+              db("workspace_members as m")
+                .select(db.raw("1"))
+                .whereRaw("m.domain_id = d.id")
+                .where({ "m.pubkey": caller, "m.status": "active" })
+                .whereIn("m.role", ["owner", "admin"]),
+            );
+          })
+          .orderBy("d.id")
+          .select<DomainRow[]>("d.*"),
+        ownerSeats(db, caller),
       ]);
+      const byDomain = new Map(seats.domains.map((d) => [d.domain, d]));
       res.json({
-        domains: domains.map((d) => ({
-          ...domainJson(d),
-          seat_pool: { total: seats.total, used: seats.used, available: seats.available, domain_used: Number(d.seats_used ?? 0) },
-        })),
+        domains: domains.map((d) => {
+          const e = byDomain.get(d.domain);
+          return {
+            ...domainJson(d),
+            ...(e
+              ? {
+                  member_seats: e.member_seats,
+                  aliases: e.aliases,
+                  first_purchase: e.first_purchase,
+                  seat_pool: { ...e.member_seats, domain_used: e.aliases.used },
+                }
+              : {}),
+          };
+        }),
         seats,
       });
     } catch (error) {
@@ -416,7 +482,8 @@ export function accountRouter(
       const caller: string = res.locals.pubkey;
       const pubkey = String(req.body?.pubkey ?? "").trim().toLowerCase();
       const localPart = String(req.body?.name ?? "").trim().toLowerCase();
-      const role = req.body?.role === "admin" ? "admin" : "member";
+      const requestedRole = String(req.body?.role ?? "member");
+      const role = requestedRole === "owner" ? "owner" : requestedRole === "admin" ? "admin" : "member";
 
       if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
       if (!localPart || !/^[a-z0-9._-]+$/.test(localPart)) {
@@ -428,18 +495,24 @@ export function accountRouter(
       }
       if (await resolveAddress(db, localPart, domain.domain)) throw new Refuse(409, { error: "Address is already taken" });
 
-      // Seat, address, member and link in one transaction: a failure anywhere
-      // (including losing a race for the name) gives the seat back.
+      // Seat, alias, member and link in one transaction. The domain row is
+      // locked, so two assignments cannot both pass the last seat or alias.
       await db.transaction(async (trx) => {
-        const seat = await consumeSeat(trx, domain.id);
-        if (seat === "full") throw new Refuse(402, { error: "No seats available", code: "seats_exhausted" });
-        if (seat === "no-domain") throw new Refuse(404, { error: "Domain not found" });
+        const existing = await memberOf(trx, domain.id, pubkey);
+        if (!existing || existing.status !== "active") {
+          const seat = await consumeMemberSeat(trx, domain.id);
+          if (seat === "full") throw new Refuse(402, { error: "No member seats available", code: "member_seats_exhausted" });
+          if (seat === "no-domain") throw new Refuse(404, { error: "Domain not found" });
+        }
+
+        const credit = await consumeAliasCredit(trx, domain.id);
+        if (credit === "full") throw new Refuse(402, { error: "No aliases available", code: "alias_credits_exhausted" });
+        if (credit === "no-domain") throw new Refuse(404, { error: "Domain not found" });
 
         const [address] = await trx("addresses")
           .insert({ local_part: localPart, domain: domain.domain, domain_id: domain.id, status: "active" })
           .returning("id");
 
-        const existing = await memberOf(trx, domain.id, pubkey);
         let memberId: number;
         if (existing) {
           memberId = existing.id;
@@ -453,7 +526,7 @@ export function accountRouter(
                 updated_at: trx.fn.now(),
               });
           }
-          if (role === "admin") {
+          if (role !== "member") {
             await trx("workspace_members").where({ id: existing.id }).update({ role, updated_at: trx.fn.now() });
           }
         } else {
@@ -475,12 +548,19 @@ export function accountRouter(
           pubkey,
           member_id: memberId,
           status: "active",
+          is_public: true,
           claimed_at: trx.fn.now(),
         });
+        await syncDomainCounters(trx, domain.id);
       });
 
-      await grantsFor(domain.owner_pubkey, pubkey);
-      res.status(201).json({ address: `${localPart}@${domain.domain}`, pubkey, role, seats: await domainSeats(db, domain.id) });
+      await grantsFor(domain.owner_pubkey, pubkey, domain.id);
+      res.status(201).json({
+        address: `${localPart}@${domain.domain}`,
+        pubkey,
+        role,
+        seats: await domainSeats(db, domain.id),
+      });
     } catch (error) {
       if ((error as { code?: string }).code === "23505") return res.status(409).json({ error: "Address is already taken" });
       fail(res, error, "assign member");
@@ -492,11 +572,32 @@ export function accountRouter(
       const domain = await manageable(req);
       const pubkey = String(req.params.pubkey ?? "").trim().toLowerCase();
       if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
-      if (pubkey === domain.owner_pubkey) throw new Refuse(400, { error: "Cannot revoke the domain owner" });
       const member = await memberOf(db, domain.id, pubkey);
       if (!member || member.status === "revoked") throw new Refuse(404, { error: "Member not found" });
 
+      const oldOwner = domain.owner_pubkey;
+      let newOwner = oldOwner;
+
       await db.transaction(async (trx) => {
+        const current = await trx("workspace_members").where({ id: member.id }).first();
+        if (!current || current.status === "revoked") throw new Refuse(404, { error: "Member not found" });
+
+        if (current.role === "owner") {
+          const owners: Array<{ id: number; pubkey: string }> = await trx("workspace_members")
+            .where({ domain_id: domain.id, role: "owner", status: "active" })
+            .select("id", "pubkey");
+          const others = owners.filter((o) => o.id !== current.id);
+          if (others.length === 0) throw new Refuse(400, { error: "Cannot revoke the last owner" });
+          // Keep `domains.owner_pubkey` pointing at a real owner. It remains
+          // the registrant and billing contact for domain-level actions.
+          if (pubkey === oldOwner) {
+            newOwner = others[0].pubkey;
+            await trx("domains")
+              .where({ id: domain.id })
+              .update({ owner_pubkey: newOwner, updated_at: trx.fn.now() });
+          }
+        }
+
         const held: Array<{ id: number; address_id: number }> = await trx("address_holders")
           .where({ member_id: member.id })
           .whereNot("status", "revoked")
@@ -505,18 +606,51 @@ export function accountRouter(
           await trx("address_holders")
             .whereIn("id", held.map((h) => h.id))
             .update({ status: "revoked", revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
-          await trx("addresses")
-            .whereIn("id", held.map((h) => h.address_id))
+
+          // An address survives while any other holder remains. A shared
+          // address is not taken away from the remaining members.
+          const addressIds = [...new Set(held.map((h) => h.address_id))];
+          const remaining = await trx("address_holders")
+            .whereIn("address_id", addressIds)
             .where("status", "active")
-            .update({ status: "revoked", revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
+            .select("address_id");
+          const stillHeld = new Set(remaining.map((h) => h.address_id as number));
+          const lost = addressIds.filter((id) => !stillHeld.has(id));
+          if (lost.length) {
+            await trx("addresses")
+              .whereIn("id", lost)
+              .where("status", "active")
+              .update({ status: "revoked", revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
+          }
+          // If the removed member was the public NIP-05 identity of an address
+          // that still has holders, promote the oldest remaining holder.
+          for (const addressId of addressIds.filter((id) => stillHeld.has(id))) {
+            const active: Array<{ id: number; is_public: boolean }> = await trx("address_holders")
+              .where({ address_id: addressId, status: "active" })
+              .orderBy("created_at")
+              .orderBy("id")
+              .select("id", "is_public");
+            if (!active.some((h) => h.is_public) && active.length > 0) {
+              await trx("address_holders")
+                .where({ id: active[0].id })
+                .update({ is_public: true, updated_at: trx.fn.now() });
+            }
+          }
         }
+
         await trx("workspace_members")
           .where({ id: member.id })
-          .update({ status: "revoked", address_id: null, revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
-        await releaseSeats(trx, domain.id, held.length);
+          .update({
+            status: "revoked",
+            address_id: null,
+            revoked_at: trx.fn.now(),
+            updated_at: trx.fn.now(),
+          });
+        await syncDomainCounters(trx, domain.id);
       });
 
-      await grantsFor(domain.owner_pubkey, pubkey);
+      const extra = newOwner !== oldOwner ? [`workspace:owner:${oldOwner}:`] : [];
+      await grantsFor(newOwner, pubkey, domain.id, extra);
       res.json({ pubkey, seats: await domainSeats(db, domain.id) });
     } catch (error) {
       fail(res, error, "revoke member");
@@ -529,32 +663,197 @@ export function accountRouter(
       const lookup = idLookup(req.params.nip05Id, "legacy_nip05_id");
       if (!lookup) throw new Refuse(400, { error: "A valid address id is required" });
 
-      const link = await db("address_holders as h")
-        .join("addresses as a", "a.id", "h.address_id")
-        .join("workspace_members as m", "m.id", "h.member_id")
-        .where(`a.${lookup.column}`, lookup.value)
-        .where("m.domain_id", domain.id)
-        .whereNot("m.status", "revoked")
-        .whereNot("h.status", "revoked")
-        .first("h.id", "h.address_id", "m.pubkey");
-      if (!link) throw new Refuse(404, { error: "Address not found" });
-      if (link.pubkey === domain.owner_pubkey) throw new Refuse(400, { error: "Cannot revoke the owner's address" });
+      const address = await db("addresses")
+        .where({ domain_id: domain.id, status: "active" })
+        .where(lookup.column, lookup.value)
+        .first("id", "legacy_nip05_id");
+      if (!address) throw new Refuse(404, { error: "Address not found" });
 
       await db.transaction(async (trx) => {
-        const changed = await trx("address_holders")
-          .where({ id: link.id })
-          .whereNot("status", "revoked")
+        await trx("address_holders")
+          .where({ address_id: address.id, status: "active" })
           .update({ status: "revoked", revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
         await trx("addresses")
-          .where({ id: link.address_id, status: "active" })
+          .where({ id: address.id, status: "active" })
           .update({ status: "revoked", revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
-        if (changed > 0) await releaseSeats(trx, domain.id, changed);
+        await syncDomainCounters(trx, domain.id);
       });
 
-      await grantsFor(domain.owner_pubkey, link.pubkey);
-      res.json({ nip05_id: Number(req.params.nip05Id), seats: await domainSeats(db, domain.id) });
+      res.json({ nip05_id: exposeId(address.legacy_nip05_id, address.id), seats: await domainSeats(db, domain.id) });
     } catch (error) {
       fail(res, error, "revoke address");
+    }
+  });
+
+  // Create an address with one or more holders. The first holder is the
+  // public NIP-05 identity. This uses one address credit; adding a second
+  // holder to it later is free.
+  router.post("/api/domains/:domain/addresses", ...pre, auth, async (req, res) => {
+    try {
+      const domain = await manageable(req);
+      const localPart = String(req.body?.name ?? req.body?.local_part ?? "").trim().toLowerCase();
+      const raw = req.body?.pubkeys ?? (req.body?.pubkey != null ? [req.body.pubkey] : []);
+      const pubkeys = [...new Set((Array.isArray(raw) ? raw : []).map((p: unknown) => String(p ?? "").trim().toLowerCase()))];
+
+      if (!localPart || !/^[a-z0-9._-]+$/.test(localPart)) {
+        throw new Refuse(400, { error: "A valid local part (a-z, 0-9, . _ -) is required" });
+      }
+      if (pubkeys.length === 0) throw new Refuse(400, { error: "At least one holder is required" });
+      if (pubkeys.some((p) => !PUBKEY_RE.test(p))) throw new Refuse(400, { error: "A valid hex pubkey is required" });
+      if (pubkeys.some((p) => npubLocalPartMismatch(localPart, p))) throw new Refuse(400, { error: NPUB_ADDRESS_MISMATCH });
+      if (domain.status !== "active") {
+        throw new Refuse(400, { error: `Domain is ${domain.status}; verify it before assigning addresses` });
+      }
+      if (await resolveAddress(db, localPart, domain.domain)) throw new Refuse(409, { error: "Address is already taken" });
+
+      const members: Array<{ id: number; pubkey: string }> = await db("workspace_members")
+        .where({ domain_id: domain.id, status: "active" })
+        .whereIn("pubkey", pubkeys)
+        .select("id", "pubkey");
+      if (members.length !== pubkeys.length) {
+        throw new Refuse(400, { error: "Every holder must be an active member of this domain" });
+      }
+      const memberByPubkey = new Map(members.map((m) => [m.pubkey, m.id]));
+
+      await db.transaction(async (trx) => {
+        const credit = await consumeAliasCredit(trx, domain.id);
+        if (credit === "full") throw new Refuse(402, { error: "No aliases available", code: "alias_credits_exhausted" });
+        if (credit === "no-domain") throw new Refuse(404, { error: "Domain not found" });
+
+        const [address] = await trx("addresses")
+          .insert({ local_part: localPart, domain: domain.domain, domain_id: domain.id, status: "active" })
+          .returning("id");
+        for (const [index, pubkey] of pubkeys.entries()) {
+          await trx("address_holders").insert({
+            address_id: address.id,
+            pubkey,
+            member_id: memberByPubkey.get(pubkey),
+            status: "active",
+            is_public: index === 0,
+            claimed_at: trx.fn.now(),
+          });
+        }
+        await syncDomainCounters(trx, domain.id);
+      });
+
+      res.status(201).json({
+        address: `${localPart}@${domain.domain}`,
+        holders: pubkeys.map((pubkey, index) => ({ pubkey, is_public: index === 0 })),
+        seats: await domainSeats(db, domain.id),
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return res.status(409).json({ error: "Address is already taken" });
+      fail(res, error, "create address");
+    }
+  });
+
+  // Attach an existing member to an existing address. No seat or credit is
+  // consumed; the address already has both.
+  router.post("/api/domains/:domain/addresses/:nip05Id/holders", ...pre, auth, async (req, res) => {
+    try {
+      const domain = await manageable(req);
+      const lookup = idLookup(req.params.nip05Id, "legacy_nip05_id");
+      if (!lookup) throw new Refuse(400, { error: "A valid address id is required" });
+      const pubkey = String(req.body?.pubkey ?? "").trim().toLowerCase();
+      if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
+
+      const address = await db("addresses")
+        .where({ domain_id: domain.id, status: "active" })
+        .where(lookup.column, lookup.value)
+        .first("id", "local_part", "legacy_nip05_id");
+      if (!address) throw new Refuse(404, { error: "Address not found" });
+      if (npubLocalPartMismatch(address.local_part, pubkey)) throw new Refuse(400, { error: NPUB_ADDRESS_MISMATCH });
+
+      const member = await memberOf(db, domain.id, pubkey);
+      if (!member || member.status !== "active") {
+        throw new Refuse(400, { error: "Holder must be an active member of this domain" });
+      }
+      const existing = await db("address_holders")
+        .where({ address_id: address.id, pubkey, status: "active" })
+        .first("id");
+      if (!existing) {
+        await db("address_holders").insert({
+          address_id: address.id,
+          pubkey,
+          member_id: member.id,
+          status: "active",
+          is_public: false,
+          claimed_at: db.fn.now(),
+        });
+      }
+
+      const holders = await db("address_holders")
+        .where({ address_id: address.id, status: "active" })
+        .orderBy("is_public", "desc")
+        .orderBy("id")
+        .select("pubkey", "is_public");
+      res.status(201).json({
+        address: `${address.local_part}@${domain.domain}`,
+        holders: holders.map((h) => ({ pubkey: h.pubkey, is_public: Boolean(h.is_public) })),
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return res.status(409).json({ error: "This npub already holds the address" });
+      fail(res, error, "add address holder");
+    }
+  });
+
+  // Remove one holder. The address survives while another holder remains;
+  // removing the last one revokes the address and frees its credit.
+  router.delete("/api/domains/:domain/addresses/:nip05Id/holders/:pubkey", ...pre, auth, async (req, res) => {
+    try {
+      const domain = await manageable(req);
+      const lookup = idLookup(req.params.nip05Id, "legacy_nip05_id");
+      if (!lookup) throw new Refuse(400, { error: "A valid address id is required" });
+      const pubkey = String(req.params.pubkey ?? "").trim().toLowerCase();
+      if (!PUBKEY_RE.test(pubkey)) throw new Refuse(400, { error: "A valid hex pubkey is required" });
+
+      const address = await db("addresses")
+        .where({ domain_id: domain.id, status: "active" })
+        .where(lookup.column, lookup.value)
+        .first("id", "local_part", "legacy_nip05_id");
+      if (!address) throw new Refuse(404, { error: "Address not found" });
+      const holder = await db("address_holders")
+        .where({ address_id: address.id, pubkey, status: "active" })
+        .first("id", "is_public");
+      if (!holder) throw new Refuse(404, { error: "Holder not found" });
+
+      await db.transaction(async (trx) => {
+        await trx("address_holders")
+          .where({ id: holder.id })
+          .update({ status: "revoked", is_public: false, revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
+
+        const remaining: Array<{ id: number; is_public: boolean }> = await trx("address_holders")
+          .where({ address_id: address.id, status: "active" })
+          .orderBy("created_at")
+          .orderBy("id")
+          .select("id", "is_public");
+
+        if (remaining.length === 0) {
+          await trx("addresses")
+            .where({ id: address.id, status: "active" })
+            .update({ status: "revoked", revoked_at: trx.fn.now(), updated_at: trx.fn.now() });
+        } else if (holder.is_public) {
+          // Keep one public identity for NIP-05 and WKD.
+          await trx("address_holders")
+            .where({ id: remaining[0].id })
+            .update({ is_public: true, updated_at: trx.fn.now() });
+        }
+        await syncDomainCounters(trx, domain.id);
+      });
+
+      const holders = await db("address_holders")
+        .where({ address_id: address.id, status: "active" })
+        .orderBy("is_public", "desc")
+        .orderBy("id")
+        .select("pubkey", "is_public");
+      res.json({
+        address: `${address.local_part}@${domain.domain}`,
+        revoked: holders.length === 0,
+        holders: holders.map((h) => ({ pubkey: h.pubkey, is_public: Boolean(h.is_public) })),
+        seats: await domainSeats(db, domain.id),
+      });
+    } catch (error) {
+      fail(res, error, "remove address holder");
     }
   });
 
@@ -580,11 +879,19 @@ export function accountRouter(
               await trx("workspace_members").where({ id: previous.id }).del();
             }
           }
-          // A takeover is a new claim: the old claimant's counters must not
-          // seed the new owner's pool.
+          // A takeover is a new claim: the old claimant's seats, credits and
+          // term must not carry over.
           await trx("domains")
             .where({ id: existing.id })
-            .update({ owner_pubkey: caller, seats_total: 0, seats_used: 0, dns_token: token, updated_at: trx.fn.now() });
+            .update({
+              owner_pubkey: caller,
+              seats_total: 0,
+              seats_used: 0,
+              member_seats_total: 0,
+              alias_credits_total: 0,
+              dns_token: token,
+              updated_at: trx.fn.now(),
+            });
           await trx("workspace_members")
             .insert({ domain_id: existing.id, pubkey: caller, role: "owner", status: "active" })
             .onConflict(["domain_id", "pubkey"])
@@ -620,19 +927,16 @@ export function accountRouter(
     try {
       const domain = await owned(req);
       const members = await listMembers(db, domain);
-      if (members.some((m) => m.nip05_id != null)) {
+      const liveAddress = await db("addresses").where({ domain_id: domain.id, status: "active" }).first("id");
+      if (liveAddress) {
         throw new Refuse(409, { error: "This domain still has addresses assigned. Revoke them before deleting it." });
       }
       await db.transaction(async (trx) => {
-        // Store the pool while this domain's counters still exist: seeded
-        // after the delete, the owner would lose the seats counted here.
-        await ensurePool(trx, domain.owner_pubkey);
         await recordTombstone(trx, "domains", exposeId(domain.legacy_id, domain.id));
         await trx("domains").where({ id: domain.id }).del();
-        await recountOwnerSeats(trx, domain.owner_pubkey);
       });
-      const exposed = exposeId(domain.legacy_id, domain.id);
-      for (const m of members) await grantsFor(domain.owner_pubkey, m.pubkey, [exposed]);
+      const prefix = domainGrantPrefix(domain.domain);
+      for (const m of members) await grantsFor(domain.owner_pubkey, m.pubkey, undefined, [prefix]);
       res.json({ deleted: domain.domain });
     } catch (error) {
       fail(res, error, "remove domain");
@@ -643,6 +947,9 @@ export function accountRouter(
     try {
       const domain = await owned(req);
       const outcome = await verifyDomain(db, domain, deps.resolveTxt, mailDomain);
+      if (outcome.status === "verified") {
+        await db.transaction((trx) => syncDomainCounters(trx, domain.id));
+      }
       // Not verified yet is a result (400); a resolver failure is retryable (503).
       res.status(outcome.status === "verified" ? 200 : outcome.status === "error" ? 503 : 400).json(outcome);
     } catch (error) {
@@ -675,6 +982,12 @@ export function accountRouter(
         (r) => r.nip05 === localPart && r.domain === domain,
       );
       if (!target) throw new Refuse(403, { error: "You do not own this address" });
+      // A shared address has one NIP-05 identity. Only that holder may publish
+      // or rotate the public key; the other holders still receive mail.
+      const publicIdentity = await resolveAddress(db, localPart, domain);
+      if (!publicIdentity || publicIdentity.pubkey !== res.locals.pubkey) {
+        throw new Refuse(403, { error: "Only the public holder can publish this address's key" });
+      }
       if (publicKeyB64.length > 100_000) throw new Refuse(413, { error: "Key too large" });
 
       await db("addresses")
@@ -686,7 +999,7 @@ export function accountRouter(
     }
   });
 
-  router.use(internalRouter(db, config));
+  router.use(internalRouter(db, config, { storage: deps.storage }));
   router.use(mailRouter(db, config, pre));
 
   return router;

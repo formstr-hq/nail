@@ -226,6 +226,9 @@ suite("rollback export (real Postgres)", () => {
       await legacy.raw(`select setval(pg_get_serial_sequence(?, 'id'), 100)`, [t]);
     }
     await applyImport(service, planImport(await readLegacySnapshot(legacy)));
+    // In the new pricing model aliases are bought separately; give the
+    // fixture spare alias credits so the post-switch API calls can add them.
+    await service("domains").where({ domain: "acme.test" }).update({ alias_credits_total: 5 });
   });
 
   /** A realistic stretch of life after the switch, all through the API. */

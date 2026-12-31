@@ -8,6 +8,9 @@ import {
   assignMember,
   revokeMember,
   revokeMemberAddress,
+  createAddress,
+  addAddressHolder,
+  removeAddressHolder,
   removeDomain,
 } from './workspace'
 
@@ -71,27 +74,38 @@ describe('fetchMyDomains', () => {
 })
 
 describe('fetchWorkspaceSeats', () => {
-  it('reads the npub shared pool with per-domain usage', async () => {
+  it('reads domain-scoped user seats and aliases', async () => {
     const spy = mockFetch(() =>
       json({
         total: 10,
         used: 5,
         available: 5,
         domains: [
-          { domain: 'acme.com', used: 3 },
-          { domain: 'beta.com', used: 2 },
+          {
+            domain: 'acme.com',
+            used: 3,
+            total: 6,
+            available: 3,
+            member_seats: { total: 6, used: 3, available: 3 },
+            aliases: { total: 8, used: 4, available: 4 },
+          },
+          {
+            domain: 'beta.com',
+            used: 2,
+            total: 4,
+            available: 2,
+            member_seats: { total: 4, used: 2, available: 2 },
+            aliases: { total: 4, used: 1, available: 3 },
+          },
         ],
       }),
     )
-    await expect(fetchWorkspaceSeats(active)).resolves.toEqual({
-      total: 10,
-      used: 5,
-      available: 5,
-      domains: [
-        { domain: 'acme.com', used: 3 },
-        { domain: 'beta.com', used: 2 },
-      ],
-    })
+    const seats = await fetchWorkspaceSeats(active)
+    expect(seats).toMatchObject({ total: 10, used: 5, available: 5 })
+    expect(seats.domains.map((d) => [d.domain, d.member_seats.used, d.aliases.total])).toEqual([
+      ['acme.com', 3, 8],
+      ['beta.com', 2, 4],
+    ])
     const [url, init] = spy.mock.calls[0]
     expect(String(url)).toContain('/api/workspace/seats')
     expect(init?.method).toBe('GET')
@@ -221,6 +235,65 @@ describe('revokeMemberAddress', () => {
     await revokeMemberAddress(active, 'acme.com', 42)
     const [url, init] = spy.mock.calls[0]
     expect(String(url)).toContain('/api/domains/acme.com/addresses/42')
+    expect(init?.method).toBe('DELETE')
+  })
+})
+
+describe('createAddress', () => {
+  it('POSTs the name and every holder', async () => {
+    const spy = mockFetch(() =>
+      json(
+        {
+          address: 'team@acme.com',
+          holders: [
+            { pubkey: 'b'.repeat(64), is_public: true },
+            { pubkey: 'c'.repeat(64), is_public: false },
+          ],
+          seats: { total: 5, used: 2, available: 3 },
+        },
+        201,
+      ),
+    )
+    await createAddress(active, 'acme.com', {
+      name: 'team',
+      pubkeys: ['b'.repeat(64), 'c'.repeat(64)],
+    })
+    const [url, init] = spy.mock.calls[0]
+    expect(String(url)).toContain('/api/domains/acme.com/addresses')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: 'team',
+      pubkeys: ['b'.repeat(64), 'c'.repeat(64)],
+    })
+  })
+})
+
+describe('addAddressHolder', () => {
+  it('POSTs a holder to the address', async () => {
+    const spy = mockFetch(() =>
+      json({ address: 'team@acme.com', holders: [{ pubkey: 'c'.repeat(64), is_public: false }] }, 201),
+    )
+    await addAddressHolder(active, 'acme.com', 42, 'c'.repeat(64))
+    const [url, init] = spy.mock.calls[0]
+    expect(String(url)).toContain('/api/domains/acme.com/addresses/42/holders')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ pubkey: 'c'.repeat(64) })
+  })
+})
+
+describe('removeAddressHolder', () => {
+  it('DELETEs one holder and keeps the address path', async () => {
+    const spy = mockFetch(() =>
+      json({
+        address: 'team@acme.com',
+        revoked: false,
+        holders: [{ pubkey: 'b'.repeat(64), is_public: true }],
+        seats: { total: 5, used: 2, available: 3 },
+      }),
+    )
+    await removeAddressHolder(active, 'acme.com', 42, 'c'.repeat(64))
+    const [url, init] = spy.mock.calls[0]
+    expect(String(url)).toContain('/api/domains/acme.com/addresses/42/holders/' + 'c'.repeat(64))
     expect(init?.method).toBe('DELETE')
   })
 })

@@ -142,7 +142,7 @@ describe("LMTP message size guard", () => {
   });
 
   it("accepts a message under the cap", async () => {
-    mockedLookup.mockResolvedValue({ status: "found", pubkey: "a".repeat(64) });
+    mockedLookup.mockResolvedValue({ status: "found", pubkey: "a".repeat(64), pubkeys: ["a".repeat(64)] });
     mockedPublish.mockResolvedValue(true);
 
     await withLmtp(async (client) => {
