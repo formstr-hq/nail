@@ -135,8 +135,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build-artifact
-          cp client/android/app/build/outputs/apk/direct/release/app-direct-release*.apk build-artifact/
-          cp client/android/app/build/outputs/bundle/directRelease/app-direct-release*.aab build-artifact/
+          cp client/android/app/build/outputs/apk/direct/release/app-direct-release*.apk \
+            "build-artifact/nail-v${VERSION}.apk"
+          cp client/android/app/build/outputs/bundle/directRelease/app-direct-release*.aab \
+            "build-artifact/nail-v${VERSION}.aab"
           printf '{"version":"%s","versionCode":%s}\n' "$VERSION" "$VERSION_CODE" > build-artifact/build-info.json
 
       - name: Upload unsigned APK/AAB
