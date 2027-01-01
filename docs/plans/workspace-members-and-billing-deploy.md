@@ -135,7 +135,7 @@ Run these after migration 007 and before enabling traffic on the new workspace c
     "fetch('http://localhost:5000/api/products/status').then(r=>r.json()).then(x=>console.log(JSON.stringify(x)))"
   ```
 - [ ] Staging workspace smoke test:
-  - create a domain, verify DNS, add a user and alias in the cart (first cart needs both), pay one invoice for x user seats + y aliases;
+  - create a fresh domain, verify DNS, add an alias in the cart (owner seat included), pay one invoice for x user seats + y aliases;
   - add an alias-only follow-up cart, add a second member (shared alias holder), remove one holder;
   - verify seats/aliases counts, cart breakup and 500 MiB grants in Participants;
   - check backend outbox/fulfilment for errors:

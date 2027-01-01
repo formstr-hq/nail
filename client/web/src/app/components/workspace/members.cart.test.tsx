@@ -127,6 +127,47 @@ describe('MembersPanel cart', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('does not show the first-cart alias hint on a migrated domain', async () => {
+    const user = userEvent.setup()
+    api.fetchMembers.mockResolvedValue({
+      members: [
+        {
+          id: 1,
+          domain_id: 1,
+          pubkey: OWNER,
+          role: 'owner',
+          status: 'active',
+          addresses: [
+            {
+              id: 1,
+              member_id: 1,
+              nip05_id: 1,
+              status: 'active',
+              address: 'team@acme.com',
+              local_part: 'team',
+              is_public: true,
+              holders: [{ id: 1, pubkey: OWNER, is_public: true }],
+            },
+          ],
+        },
+      ],
+      seats: {
+        total: 1,
+        used: 1,
+        available: 0,
+        domain_used: 1,
+        member_seats: { total: 1, used: 1, available: 0 },
+        aliases: { total: 1, used: 1, available: 0 },
+        first_purchase: false,
+      },
+    })
+    await renderPanel(user)
+    expect(
+      await screen.findByText(/add a user or an alias to see the price breakup/i),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/alias is needed/i)).not.toBeInTheDocument()
+  })
+
   it('updates the price breakup as users and aliases are added to the cart', async () => {
     const user = userEvent.setup()
     await renderPanel(user)
@@ -146,15 +187,13 @@ describe('MembersPanel cart', () => {
     expect(screen.getByRole('button', { name: /generate invoice/i })).toBeInTheDocument()
   })
 
-  it('shows the first-cart minimum until an alias is added', async () => {
+  it('shows that an alias is needed until one is added', async () => {
     const user = userEvent.setup()
     await renderPanel(user)
 
     await user.type(screen.getByLabelText('Identity pubkey'), BOB)
     await user.click(screen.getAllByRole('button', { name: /add to cart/i })[0])
-    expect(
-      await screen.findByText(/first cart needs at least one user seat and one alias/i),
-    ).toBeInTheDocument()
+    expect(await screen.findByText(/alias is needed to continue/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /generate invoice/i })).not.toBeInTheDocument()
   })
 

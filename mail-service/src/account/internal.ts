@@ -78,6 +78,7 @@ const DOMAIN_COLUMNS = [
   "domain",
   "owner_pubkey",
   "status",
+  "seats_total",
   "member_seats_total",
   "alias_credits_total",
 ] as const;
