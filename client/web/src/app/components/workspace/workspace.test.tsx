@@ -148,6 +148,7 @@ describe('AddUserForm and AddAliasForm', () => {
       />,
     )
     expect(screen.getByLabelText('Identity pubkey')).toHaveValue('')
+    expect(screen.getByText(/users are added for one year/i)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /add my identity/i }))
     expect(screen.getByLabelText('Identity pubkey')).toHaveValue(NPUB)
   })
