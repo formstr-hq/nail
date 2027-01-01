@@ -255,6 +255,7 @@ export async function applyWorkspaceCart(
   trx: Db,
   domain: WorkspaceDomainRow,
   cart: WorkspaceCart,
+  orderCreditId: number,
 ): Promise<{ addedPubkeys: string[] }> {
   const addedPubkeys: string[] = [];
 
@@ -269,6 +270,7 @@ export async function applyWorkspaceCart(
           .update({
             role: member.role,
             status: "active",
+            order_credit_id: orderCreditId,
             claimed_at: trx.fn.now(),
             revoked_at: null,
             updated_at: trx.fn.now(),
@@ -281,6 +283,7 @@ export async function applyWorkspaceCart(
         pubkey: member.pubkey,
         role: member.role,
         status: "active",
+        order_credit_id: orderCreditId,
         claimed_at: trx.fn.now(),
       });
       addedPubkeys.push(member.pubkey);
@@ -299,6 +302,7 @@ export async function applyWorkspaceCart(
         domain: domain.domain,
         domain_id: domain.id,
         status: "active",
+        order_credit_id: orderCreditId,
       })
       .returning("id");
 

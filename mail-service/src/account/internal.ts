@@ -352,7 +352,32 @@ export function internalRouter(
             alias_credits_total: next.alias_credits_total,
             updated_at: trx.fn.now(),
           });
-        const applied = await applyWorkspaceCart(trx, next, plan.cart);
+        // The owner's first seat is included in the first cart without being
+        // listed in cart.members; link that seat to the same credit too.
+        // Check the domain before applying the cart, while its active
+        // addresses are still the pre-purchase ones.
+        const [activeAddresses, owner] = await Promise.all([
+          trx("addresses")
+            .where({ domain_id: domain.id, status: "active" })
+            .count<{ count: string }[]>("id as count")
+            .first(),
+          trx("workspace_members")
+            .where({ domain_id: domain.id, pubkey: current.owner_pubkey, status: "active" })
+            .first("id"),
+        ]);
+        const firstPurchase =
+          Number(current.member_seats_total ?? 0) === 0 &&
+          Number(current.alias_credits_total ?? 0) === 0 &&
+          Number(current.seats_total ?? 0) === 0 &&
+          Number(activeAddresses?.count ?? 0) === 0;
+
+        const applied = await applyWorkspaceCart(trx, next, plan.cart, inserted[0].id);
+        if (firstPurchase && owner && seats > 0) {
+          await trx("workspace_members")
+            .where({ id: owner.id })
+            .update({ order_credit_id: inserted[0].id, updated_at: trx.fn.now() });
+        }
+
         await trx("workspace_order_credits")
           .where({ id: inserted[0].id })
           .update({ cart: JSON.stringify(plan.cart) });
