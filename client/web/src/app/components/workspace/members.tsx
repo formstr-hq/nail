@@ -427,7 +427,7 @@ export function MembersPanel({
           role="dialog"
           aria-modal="true"
           aria-label="Manage users and addresses"
-          className="my-auto w-full max-w-4xl rounded-lg border border-border bg-background p-4 shadow-xl"
+          className="my-auto w-full max-w-6xl rounded-lg border border-border bg-background p-4 shadow-xl"
         >
           <div className="mb-3 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -448,7 +448,7 @@ export function MembersPanel({
             </Button>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_17rem]">
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_20rem] lg:grid-cols-[minmax(0,1fr)_24rem]">
             <div className="min-w-0">
               <div className="mb-3 flex flex-col gap-1.5">
                 {activeMembers.length === 0 && (

@@ -152,29 +152,6 @@ export function WorkspacePage({ onBack }: { onBack: () => void }) {
         </div>
         {current && (
           <div className="flex flex-none items-center gap-3">
-            {(current.member_seats || current.seat_pool) && (
-              <span
-                className="hidden text-[11px] text-subtle sm:inline"
-                title="User seats and aliases free on this domain. User seats and aliases are bought separately."
-              >
-                <span className="font-mono text-foreground">
-                  {current.member_seats?.available ?? current.seat_pool?.available}
-                </span>
-                {' / '}
-                <span className="font-mono">
-                  {current.member_seats?.total ?? current.seat_pool?.total}
-                </span>{' '}
-                user seats
-                {current.aliases && (
-                  <>
-                    {' · '}
-                    <span className="font-mono text-foreground">{current.aliases.available}</span>
-                    {' / '}
-                    <span className="font-mono">{current.aliases.total}</span> aliases free
-                  </>
-                )}
-              </span>
-            )}
             <VerifyStatus status={current.status} verifiedAt={current.verified_at ?? null} />
           </div>
         )}
