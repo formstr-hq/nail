@@ -795,7 +795,7 @@ export function AddUserForm({
       <p className="text-[10.5px] leading-relaxed text-subtle">
         An npub is a Nostr identity in bech32 form; the hex key is the same key
         in raw form. Either works. You will assign aliases on {domain} to this
-        user below.
+        user below. Users are added for one year.
       </p>
       {error && <p className="text-[11.5px] text-destructive">{error}</p>}
     </div>

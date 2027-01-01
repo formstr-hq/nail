@@ -407,6 +407,23 @@ suite("payment handoff (real Postgres)", () => {
       expect(await resolves("team@acme.test")).toBe(OWNER);
       expect(await resolves("sales@acme.test")).toBe(B);
 
+      const domainRow = await db("domains").where({ legacy_id: 5 }).first("id");
+      const credit = await db("workspace_order_credits").where({ order_ref: "ws:cart:1" }).first("id");
+      expect(credit).toBeDefined();
+      expect(await db("workspace_members").where({ domain_id: domainRow.id, pubkey: B }).first("order_credit_id")).toEqual({
+        order_credit_id: credit.id,
+      });
+      expect(
+        await db("addresses")
+          .where({ domain_id: domainRow.id })
+          .whereIn("local_part", ["sales", "team"])
+          .orderBy("local_part")
+          .select("local_part", "order_credit_id"),
+      ).toEqual([
+        { local_part: "sales", order_credit_id: credit.id },
+        { local_part: "team", order_credit_id: credit.id },
+      ]);
+
       const replay = await post("/internal/workspace/apply", {
         order_ref: "ws:cart:1",
         domain: "acme.test",
@@ -421,6 +438,36 @@ suite("payment handoff (real Postgres)", () => {
       expect(await db("domains").where({ legacy_id: 5 }).first("alias_credits_total")).toEqual({
         alias_credits_total: 2,
       });
+    });
+
+    it("links the owner's first seat, new users and aliases to the applied order credit", async () => {
+      await freshDomain("fresh.test");
+      const res = await post("/internal/workspace/apply", {
+        order_ref: "workspace:101",
+        domain: "fresh.test",
+        seats: 2,
+        aliases: 1,
+        cart: {
+          members: [{ pubkey: B, role: "member" }],
+          aliases: [{ localPart: "hello", holders: [OWNER, B] }],
+        },
+      });
+      expect(res).toMatchObject({ status: 200, body: { applied: true } });
+
+      const domainRow = await db("domains").where({ domain: "fresh.test" }).first("id");
+      const credit = await db("workspace_order_credits").where({ order_ref: "workspace:101" }).first("id");
+      expect(
+        await db("workspace_members")
+          .where({ domain_id: domainRow.id })
+          .orderBy("pubkey")
+          .select("pubkey", "order_credit_id"),
+      ).toEqual([
+        { pubkey: OWNER, order_credit_id: credit.id },
+        { pubkey: B, order_credit_id: credit.id },
+      ]);
+      expect(
+        await db("addresses").where({ domain_id: domainRow.id, local_part: "hello" }).first("order_credit_id"),
+      ).toEqual({ order_credit_id: credit.id });
     });
 
     it("credits an alias-only store purchase on a fresh domain without refusing at apply", async () => {

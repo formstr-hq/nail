@@ -67,6 +67,9 @@ does the data work):
   stay as mirrors for older clients and rollback export.
 - `workspace_order_credits`: one row per fulfilled workspace cart (`order_ref`
   unique, domain, seats, aliases, applied cart snapshot).
+- `workspace_members.order_credit_id` and `addresses.order_credit_id`: link
+  each user seat and alias created/re-activated by a paid cart (including the
+  owner's first seat) back to its `workspace_order_credits` row.
 
 Internal routes:
 

@@ -133,6 +133,9 @@ Not here yet: PGP key sharing for workspace addresses (a later step).
   row on a domain.
 - `workspace_order_credits`: the payment handoff's idempotency records (one
   row per fulfilled workspace cart, with the applied cart snapshot).
+- `workspace_members.order_credit_id` / `addresses.order_credit_id`: the
+  fulfilling order credit for each user seat or alias (null for imported rows
+  and capacity-only purchases until a cart assigns them).
 - `import_runs`: every import, with its report; the directory serves only
   after one has succeeded. `legacy_id` / `legacy_nip05_id` link rows to the
   backend rows they came from.
