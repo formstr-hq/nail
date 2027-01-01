@@ -56,10 +56,11 @@ function line(
  * Price a draft cart.
  *
  * Every cart entry is a new unique user or alias, and is charged in full:
- * - the first cart also includes the owner's own user seat and must contain
- *   at least one alias;
- * - later carts can add any number of users or aliases (one kind or both) and
- *   are charged for each new entry added.
+ * - a fresh domain's first cart also includes the owner's own user seat and
+ *   must contain at least one alias;
+ * - later carts, and carts on domains migrated with existing seats/aliases,
+ *   can add any number of users or aliases (one kind or both) and are charged
+ *   for each new entry added.
  * Unused or freed capacity is not treated as free credit: adding a new unique
  * user or alias always requires an invoice.
  */
@@ -73,7 +74,8 @@ export function computeWorkspaceCart(
   const activeAliasesUsed = seats.aliases?.used ?? seats.domain_used ?? 0
   const activeAliasesTotal = seats.aliases?.total ?? 0
   const firstPurchase =
-    seats.first_purchase ?? (activeSeatsTotal === 0 && activeAliasesTotal === 0)
+    seats.first_purchase ??
+    (activeSeatsTotal === 0 && activeAliasesTotal === 0 && activeAliasesUsed === 0)
 
   const ownerSeat = firstPurchase && activeSeatsUsed > 0 ? 1 : 0
   const neededSeats = draft.members.length + ownerSeat

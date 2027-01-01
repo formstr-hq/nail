@@ -573,7 +573,7 @@ export function MembersPanel({
                 {!total?.hasChanges ? (
                   <p className="text-[11px] leading-relaxed text-subtle">
                     {total?.firstPurchase
-                      ? 'Your first cart needs at least one user seat and one alias. Add them here to see the price breakup.'
+                      ? 'An alias is needed. Add one here to see the price breakup.'
                       : 'Add a user or an alias to see the price breakup here. Nothing is applied until you pay.'}
                   </p>
                 ) : paying ? (
@@ -661,8 +661,7 @@ export function MembersPanel({
                     )}
                     {total.needsFirstAlias ? (
                       <p className="mt-2 text-[10.5px] leading-relaxed text-amber-700">
-                        Your first cart needs at least one user seat and one alias.
-                        Add an alias to continue.
+                        An alias is needed to continue.
                       </p>
                     ) : purchasesPaused ? (
                       <p className="mt-2 text-[10.5px] leading-relaxed text-amber-700">

@@ -29,7 +29,7 @@ export interface AliasView {
 export interface DomainEntitlements {
   member_seats: MemberSeatView;
   aliases: AliasView;
-  /** True until the domain's first workspace cart has been fulfilled. */
+  /** True only for a fresh domain with no prior seats, aliases, or carts. */
   first_purchase: boolean;
 }
 
@@ -67,7 +67,11 @@ export function countsQuery(db: Db) {
     "d.member_seats_total",
     "d.alias_credits_total",
     db.raw(
-      "(not exists (select 1 from workspace_order_credits c where c.domain_id = d.id))::boolean as first_purchase",
+      `(not exists (select 1 from workspace_order_credits c where c.domain_id = d.id)
+        and d.member_seats_total = 0
+        and d.alias_credits_total = 0
+        and coalesce(d.seats_total, 0) = 0
+        and not exists (select 1 from addresses a where a.domain_id = d.id and a.status = 'active'))::boolean as first_purchase`,
     ),
     db.raw(
       "(case when d.status = 'active' then (select count(*) from workspace_members m where m.domain_id = d.id and m.status = 'active') else 0 end)::int as members_used",

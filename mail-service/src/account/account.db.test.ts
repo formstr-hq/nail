@@ -210,7 +210,10 @@ suite("account API (real Postgres)", () => {
       );
       expect(body.domains[0].member_seats).toEqual({ total: 4, used: 3, available: 1 });
       expect(body.domains[0].aliases).toEqual({ total: 10, used: 2, available: 8 });
-      expect(body.domains[0].first_purchase).toBe(true);
+      expect(body.domains.map((d: any) => [d.domain, d.first_purchase])).toEqual([
+        ["acme.test", false],
+        ["pend.test", true],
+      ]);
       expect(body.seats).toMatchObject({ total: 4, used: 3, available: 1 });
       expect(body.seats.domains.map((d: any) => [d.domain, d.used, d.total])).toEqual([
         ["acme.test", 3, 4],
@@ -240,7 +243,7 @@ suite("account API (real Postgres)", () => {
         owner_pubkey: owner.pk,
         member_seats: { total: 4, used: 3, available: 1 },
         aliases: { total: 10, used: 2, available: 8 },
-        first_purchase: true,
+        first_purchase: false,
       });
       expect((await call(admin, "GET", "/api/domains/acme.test/members")).status).toBe(200);
     });

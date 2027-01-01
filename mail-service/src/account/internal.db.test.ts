@@ -59,6 +59,13 @@ const available = async (address: string) =>
 const resolves = async (address: string) =>
   ((await (await fetch(`${base}/api/nip-05/resolve?address=${address}`)).json()) as { pubkey?: string }).pubkey ?? null;
 
+async function freshDomain(name: string) {
+  const [row] = await db("domains")
+    .insert({ domain: name, owner_pubkey: OWNER, status: "active", dns_token: "test-token" })
+    .returning("id");
+  await db("workspace_members").insert({ domain_id: row.id, pubkey: OWNER, role: "owner", status: "active" });
+}
+
 suite("payment handoff (real Postgres)", () => {
   beforeAll(async () => {
     db = createDb(url!);
@@ -273,7 +280,7 @@ suite("payment handoff (real Postgres)", () => {
     it("validates a cart and reports the seats/aliases it needs", async () => {
       const res = await post("/internal/workspace/validate", {
         domain: "acme.test",
-        seats: 2,
+        seats: 1,
         aliases: 1,
         cart: {
           members: [{ pubkey: B, role: "member" }],
@@ -282,7 +289,7 @@ suite("payment handoff (real Postgres)", () => {
       });
       expect(res).toMatchObject({
         status: 200,
-        body: { ok: true, needed: { seats: 2, aliases: 1 } },
+        body: { ok: true, needed: { seats: 1, aliases: 1 } },
       });
       // An order that does not cover the cart is refused.
       expect(
@@ -300,17 +307,36 @@ suite("payment handoff (real Postgres)", () => {
         })).status,
       ).toBe(409);
 
-      // The first cart also needs an alias (and the owner's seat).
+      // A migrated domain already has seats/aliases, so a user-only cart is allowed.
+      expect(
+        await post("/internal/workspace/validate", {
+          domain: "acme.test",
+          seats: 1,
+          aliases: 0,
+          cart: { members: [{ pubkey: B, role: "member" }], aliases: [] },
+        }),
+      ).toMatchObject({ status: 200, body: { ok: true, needed: { seats: 1, aliases: 0 } } });
+
+      // A fresh domain's first cart still needs an alias (the owner seat is included).
+      await freshDomain("fresh.test");
       const userOnly = await post("/internal/workspace/validate", {
-        domain: "acme.test",
+        domain: "fresh.test",
         seats: 2,
         aliases: 0,
         cart: { members: [{ pubkey: B, role: "member" }], aliases: [] },
       });
       expect(userOnly).toMatchObject({
         status: 400,
-        body: { code: "first_cart_minimum" },
+        body: { code: "first_cart_minimum", error: "An alias is needed to continue" },
       });
+      expect(
+        await post("/internal/workspace/validate", {
+          domain: "fresh.test",
+          seats: 1,
+          aliases: 1,
+          cart: { members: [], aliases: [{ localPart: "hello", holders: [OWNER] }] },
+        }),
+      ).toMatchObject({ status: 200, body: { ok: true, needed: { seats: 1, aliases: 1 } } });
     });
 
     it("allows alias-only or user-only carts after the first purchase", async () => {

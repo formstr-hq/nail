@@ -65,7 +65,7 @@ export interface WorkspaceDomain {
   member_seats?: MemberSeatView
   /** Aliases purchased for this domain. Shared aliases use one. */
   aliases?: AliasView
-  /** True until the domain's first workspace cart has been fulfilled. */
+  /** True only for a fresh domain with no prior seats, aliases, or carts. */
   first_purchase?: boolean
   /** Legacy alias for `member_seats`, kept for older clients. */
   seat_pool?: SeatView
@@ -117,7 +117,7 @@ export interface SeatView {
   member_seats?: MemberSeatView
   /** Present on the members response. */
   aliases?: AliasView
-  /** True until the domain's first workspace cart has been fulfilled. */
+  /** True only for a fresh domain with no prior seats, aliases, or carts. */
   first_purchase?: boolean
 }
 

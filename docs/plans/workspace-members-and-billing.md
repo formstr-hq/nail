@@ -14,10 +14,11 @@ pro-rata model.
 - Both are **domain-scoped** one-time purchases with no term, no included
   credits, no packs, no pro-rata charge and no renewal product.
 - **Pricing rule:** every cart charges for its new unique users and new unique
-  aliases. The **first cart** must contain at least one user seat (the owner's
-  own seat is included) and at least one alias; after that, a cart can add any
-  number of users or aliases (including only one kind). Adding any new unique
-  user or alias requires payment.
+  aliases. A **fresh domain's first cart** must contain at least one alias (the
+  owner's own seat is included); after that, or on a migrated domain with
+  existing seats/aliases, a cart can add any number of users or aliases
+  (including only one kind). Adding any new unique user or alias requires
+  payment.
 - Each added user seat still gets a 500 MiB Blossom/storage grant (moved from
   the domain owner to that member by the mail service).
 - Every owner and admin of a domain can manage the domain's members, aliases
@@ -70,8 +71,9 @@ does the data work):
 Internal routes:
 
 - `POST /internal/workspace/validate` — validates a cart against current
-  members/aliases, enforces the first-cart minimum (one user seat + one alias)
-  and requires the order quantity to cover the cart's new entries.
+  members/aliases, enforces the first-cart alias minimum on a fresh domain
+  (owner seat included) and requires the order quantity to cover the cart's
+  new entries.
 - `POST /internal/workspace/apply` — credits seats/aliases and applies the cart
   assignments transactionally; idempotent by `order_ref`; only requires paid
   quantities to cover the cart's new entries (so a store pack is not refused

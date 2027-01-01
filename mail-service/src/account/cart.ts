@@ -121,6 +121,7 @@ export interface WorkspaceDomainRow {
   owner_pubkey: string;
   member_seats_total: number;
   alias_credits_total: number;
+  seats_total?: number;
 }
 
 export interface CartPlan {
@@ -136,10 +137,11 @@ export interface CartPlan {
  * Check a cart against the domain's current members/addresses.
  *
  * Pricing is per **new unique user and unique alias in the cart**:
- * - the first cart must include at least one user seat (the owner's seat is
- *   included) and at least one alias;
- * - later carts may add any number of users or aliases (including only one
- *   kind) and are charged for each new unique entry;
+ * - a fresh domain's first cart must include an alias (the owner's seat is
+ *   included automatically);
+ * - later carts, and carts on migrated domains with existing seats/aliases,
+ *   may add any number of users or aliases (including only one kind) and are
+ *   charged for each new unique entry;
  * - an existing active member/alias is rejected as a duplicate rather than
  *   charged again.
  *
@@ -196,11 +198,22 @@ export async function planWorkspaceCart(
 
   let firstPurchase = false;
   if (mode === "validate") {
-    const row = await db("workspace_order_credits")
-      .where({ domain_id: domain.id })
-      .count<{ count: string }[]>("id as count")
-      .first();
-    firstPurchase = Number(row?.count ?? 0) === 0;
+    const [credits, activeAddresses] = await Promise.all([
+      db("workspace_order_credits")
+        .where({ domain_id: domain.id })
+        .count<{ count: string }[]>("id as count")
+        .first(),
+      db("addresses")
+        .where({ domain_id: domain.id, status: "active" })
+        .count<{ count: string }[]>("id as count")
+        .first(),
+    ]);
+    firstPurchase =
+      Number(credits?.count ?? 0) === 0 &&
+      Number(domain.member_seats_total ?? 0) === 0 &&
+      Number(domain.alias_credits_total ?? 0) === 0 &&
+      Number(domain.seats_total ?? 0) === 0 &&
+      Number(activeAddresses?.count ?? 0) === 0;
   }
   const firstOwnerSeat =
     mode === "validate" && firstPurchase && activeSet.has(domain.owner_pubkey) ? 1 : 0;
@@ -208,12 +221,11 @@ export async function planWorkspaceCart(
   const neededAliases = newAliases;
 
   if (mode === "validate" && firstPurchase) {
-    if (neededSeats < 1 || neededAliases < 1) {
-      throw new CartError(
-        400,
-        "Your first cart needs at least one user seat and one alias",
-        "first_cart_minimum",
-      );
+    if (neededSeats < 1) {
+      throw new CartError(400, "A user seat is needed to continue", "first_cart_minimum");
+    }
+    if (neededAliases < 1) {
+      throw new CartError(400, "An alias is needed to continue", "first_cart_minimum");
     }
   }
 

@@ -69,9 +69,10 @@ backend forwards to them.** Spec and decisions:
   created here start at 10,000,000, so the two never collide.
 - **User seats and aliases** are domain-scoped and sold separately. A user
   seat is one active npub on the domain; an alias is one active address
-  (shared addresses use one alias). The first cart requires at least one user
-  seat and one alias; later carts may add any number of users or aliases, and
-  every new unique user/alias is charged. A paid cart credits the purchased
+  (shared addresses use one alias). A fresh domain's first cart requires at
+  least one alias (the owner seat is included); later carts, and migrated
+  domains with existing seats/aliases, may add any number of users or aliases,
+  and every new unique user/alias is charged. A paid cart credits the purchased
   seats and aliases and applies the staged users/aliases in one idempotent call
   keyed by the backend order reference. There are no included credits, packs,
   terms or pro-rata charges; addresses resolve while the domain is active.
